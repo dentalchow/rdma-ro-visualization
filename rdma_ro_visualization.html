@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>RDMA 网卡工作原理与 PCIe Relaxed Ordering(RO)对比</title>
+<style>
+  :root{
+    --bg:#0a1120;
+    --bg-soft:#0f1b30;
+    --card:#121f38;
+    --card-border:#223354;
+    --text:#e7edf7;
+    --text-dim:#93a4c3;
+    --accent:#38bdf8;
+    --accent2:#818cf8;
+    --good:#34d399;
+    --bad:#f87171;
+    --warn:#fbbf24;
+    --radius:14px;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    line-height:1.7;
+  }
+  a{color:var(--accent);}
+  h1,h2,h3{font-weight:700;color:#fff;margin:0 0 12px;}
+  p{margin:0 0 12px;color:var(--text);}
+
+  /* ---------- Top nav ---------- */
+  .topnav{
+    position:sticky;top:0;z-index:50;
+    display:flex;align-items:center;justify-content:space-between;
+    gap:16px;padding:12px 26px;
+    background:rgba(10,17,32,0.82);backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--card-border);
+    flex-wrap:wrap;
+  }
+  .brand{font-weight:800;color:#fff;letter-spacing:.3px;white-space:nowrap;}
+  .brand span{color:var(--accent);}
+  .topnav nav{display:flex;gap:4px;flex-wrap:wrap;}
+  .topnav a{
+    color:var(--text-dim);text-decoration:none;font-size:13.5px;
+    padding:7px 12px;border-radius:8px;transition:.2s;white-space:nowrap;
+  }
+  .topnav a:hover{color:#fff;background:#16233c;}
+  .topnav a.active{color:#fff;background:#16304f;box-shadow:inset 0 0 0 1px rgba(56,189,248,.4);}
+
+  /* ---------- Hero ---------- */
+  .hero{
+    max-width:1000px;margin:0 auto;padding:70px 24px 40px;text-align:center;
+  }
+  .hero h1{font-size:clamp(24px,4vw,38px);line-height:1.35;}
+  .hero h1 em{color:var(--accent);font-style:normal;}
+  .hero .subtitle{color:var(--text-dim);font-size:15.5px;max-width:720px;margin:0 auto 22px;}
+  .hero-badges{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;}
+  .hero-badges span{
+    background:var(--card);border:1px solid var(--card-border);
+    padding:7px 16px;border-radius:999px;font-size:13px;color:var(--text-dim);
+  }
+  .hero-badges span b{color:var(--accent);}
+
+  /* ---------- Sections ---------- */
+  .section{max-width:1100px;margin:0 auto;padding:54px 24px;border-top:1px solid var(--card-border);}
+  .section.wide{max-width:1320px;}
+  .section h2{font-size:23px;display:flex;align-items:center;gap:12px;}
+  .section h2 .num{
+    font-size:13px;color:var(--accent);background:#102039;
+    border:1px solid #1d3a5e;padding:4px 10px;border-radius:7px;font-weight:700;
+  }
+  .section-lead{color:var(--text-dim);font-size:15px;max-width:860px;}
+  .sub-title{font-size:17px;margin-top:34px;color:#fff;}
+
+  /* ---------- Pillars & glossary ---------- */
+  .pillars{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-top:20px;}
+  .pillar-card{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:20px;}
+  .pillar-icon{font-size:26px;margin-bottom:8px;}
+  .pillar-card h3{font-size:16px;margin-bottom:8px;display:flex;flex-direction:column;gap:2px;}
+  .pillar-card h3 span{font-size:12px;color:var(--text-dim);font-weight:500;}
+  .pillar-card p{font-size:13.5px;color:var(--text-dim);margin:0;}
+
+  .glossary{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:16px;}
+  .g-item{
+    background:var(--bg-soft);border:1px solid var(--card-border);border-radius:10px;
+    padding:12px 14px;font-size:13.5px;color:var(--text-dim);
+  }
+  .g-item b{color:var(--accent);margin-right:6px;}
+
+  /* ---------- Workflow diagram ---------- */
+  .workflow-hint{font-size:12.5px;color:var(--text-dim);margin-bottom:8px;}
+  .workflow-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:var(--radius);background:var(--bg-soft);border:1px solid var(--card-border);}
+  .workflow-stage{position:relative;width:1260px;height:380px;}
+  .wnode{
+    position:absolute;border:1.5px solid var(--card-border);background:var(--card);
+    border-radius:10px;display:flex;align-items:center;justify-content:center;
+    text-align:center;font-size:13px;padding:6px;color:var(--text-dim);
+    transition:all .25s ease;z-index:2;
+  }
+  .wnode.big{font-size:14px;font-weight:600;}
+  .wnode.active{
+    border-color:var(--accent);color:#fff;background:#152a4a;
+    box-shadow:0 0 0 3px rgba(56,189,248,.15),0 0 20px rgba(56,189,248,.55);
+  }
+  #flowSvg{position:absolute;top:0;left:0;z-index:1;}
+  .flow-path{fill:none;stroke:#27406b;stroke-width:2.5;transition:stroke .25s,stroke-width .25s;}
+  .flow-path.dashed{stroke-dasharray:7 6;stroke:#4c4f9e;}
+  .flow-path.active{stroke:#38bdf8;stroke-width:3.5;filter:drop-shadow(0 0 5px #38bdf8);}
+  .flow-path.dashed.active{stroke:#a78bfa;filter:drop-shadow(0 0 5px #a78bfa);}
+  #packetDot{fill:#fbbf24;filter:drop-shadow(0 0 6px #fbbf24);}
+
+  .flow-legend{display:flex;gap:22px;flex-wrap:wrap;margin-top:12px;font-size:12.5px;color:var(--text-dim);}
+  .flow-legend span{display:flex;align-items:center;gap:7px;}
+  .swatch{width:22px;height:3px;background:#38bdf8;border-radius:2px;display:inline-block;}
+  .swatch.dash{background:repeating-linear-gradient(90deg,#a78bfa 0 6px,transparent 6px 11px);}
+  .swatch.dot{width:10px;height:10px;border-radius:50%;background:#fbbf24;box-shadow:0 0 6px #fbbf24;}
+
+  .workflow-controls{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap;}
+  .btn{
+    background:#16233c;color:var(--text);border:1px solid var(--card-border);
+    padding:9px 16px;border-radius:9px;font-size:13.5px;cursor:pointer;transition:.2s;
+  }
+  .btn:hover{background:#1b2c4b;border-color:#355685;}
+  .btn.primary{background:linear-gradient(135deg,#38bdf8,#6366f1);border:none;color:#06101f;font-weight:700;}
+  .btn.primary:hover{filter:brightness(1.08);}
+  .btn.ghost{background:transparent;}
+
+  .step-dots{display:flex;gap:8px;margin:16px 0 6px;flex-wrap:wrap;}
+  .step-dots .dot{
+    width:11px;height:11px;border-radius:50%;background:#223354;cursor:pointer;transition:.2s;
+  }
+  .step-dots .dot:hover{background:#3a5a8a;}
+  .step-dots .dot.active{background:var(--accent);box-shadow:0 0 8px rgba(56,189,248,.8);}
+
+  .step-detail{
+    background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);
+    padding:18px 20px;margin-top:4px;min-height:92px;
+  }
+  .step-detail h3{font-size:16px;color:var(--accent);margin-bottom:6px;}
+  .step-detail p{font-size:14px;color:var(--text-dim);margin:0;}
+
+  /* ---------- PCIe RO intro ---------- */
+  .two-col{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:18px;}
+  .info-card{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:18px 20px;}
+  .info-card h3{font-size:15.5px;color:#fff;margin-bottom:8px;}
+  .info-card p{font-size:13.5px;color:var(--text-dim);margin:0;}
+
+  .pcie-topo-row{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin:30px 0 8px;}
+  .topo-box{
+    background:var(--card);border:1.5px solid var(--card-border);border-radius:10px;
+    padding:16px 20px;text-align:center;font-size:13.5px;min-width:130px;color:var(--text-dim);
+  }
+  .topo-box.highlight{border-color:var(--accent);color:#fff;box-shadow:0 0 14px rgba(56,189,248,.35);}
+  .topo-arrow{font-size:22px;color:var(--text-dim);}
+  .topo-caption{text-align:center;color:var(--text-dim);font-size:13px;margin-top:12px;max-width:640px;margin-left:auto;margin-right:auto;}
+
+  /* ---------- Note box ---------- */
+  .note-box{
+    background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.35);
+    color:#fcd34d;padding:12px 16px;border-radius:10px;font-size:13.5px;margin:18px 0 26px;
+  }
+
+  /* ---------- RO comparison ---------- */
+  .ro-controls{display:flex;align-items:center;gap:22px;flex-wrap:wrap;margin:10px 0 26px;}
+  .ro-switch-wrap{display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--card-border);padding:10px 16px;border-radius:999px;}
+  .ro-label{font-size:13px;color:var(--text-dim);}
+  .ro-label.off{color:var(--bad);}
+  .ro-label.on{color:var(--good);}
+  .switch{position:relative;display:inline-block;width:52px;height:28px;flex-shrink:0;}
+  .switch input{opacity:0;width:0;height:0;}
+  .slider{position:absolute;cursor:pointer;inset:0;background:#8a3a3a;transition:.3s;border-radius:28px;}
+  .slider:before{position:absolute;content:"";height:22px;width:22px;left:3px;bottom:3px;background:#fff;transition:.3s;border-radius:50%;}
+  .switch input:checked + .slider{background:#1f8a63;}
+  .switch input:checked + .slider:before{transform:translateX(24px);}
+
+  .ro-stage{background:var(--bg-soft);border:1px solid var(--card-border);border-radius:var(--radius);padding:20px 22px 14px;}
+  .ro-lane{display:flex;align-items:center;gap:10px;margin-bottom:12px;}
+  .lane-label{width:150px;flex-shrink:0;font-size:13px;color:var(--text-dim);}
+  .tag{font-size:10.5px;padding:2px 7px;border-radius:999px;margin-left:6px;}
+  .tag.slow{background:rgba(248,113,113,.18);color:var(--bad);border:1px solid rgba(248,113,113,.4);}
+  .lane-track{flex:1;position:relative;height:22px;background:#0d1830;border-radius:6px;overflow:hidden;}
+  .lane-work{position:absolute;left:0;top:0;height:100%;width:0;background:linear-gradient(90deg,#38bdf8,#818cf8);border-radius:6px 0 0 6px;}
+  .lane-wait{position:absolute;top:0;height:100%;width:0;background:repeating-linear-gradient(45deg,rgba(251,191,36,.45) 0 6px,rgba(251,191,36,.18) 6px 12px);}
+  .lane-done{width:22px;text-align:center;color:var(--good);font-weight:700;opacity:0;transition:opacity .3s;flex-shrink:0;}
+  .lane-time{width:62px;text-align:right;font-variant-numeric:tabular-nums;color:var(--text-dim);font-size:13px;flex-shrink:0;}
+  .axis-track{display:flex;justify-content:space-between;align-items:center;background:none!important;font-size:11px;color:var(--text-dim);overflow:visible!important;}
+
+  .ro-summary{display:flex;gap:16px;flex-wrap:wrap;margin:22px 0 8px;opacity:.35;transition:opacity .35s;}
+  .ro-summary.show{opacity:1;}
+  .ro-summary-card{
+    flex:1;min-width:220px;background:var(--card);border:1px solid var(--card-border);
+    border-radius:var(--radius);padding:16px 18px;
+  }
+  .ro-summary-card .label{font-size:12.5px;color:var(--text-dim);margin-bottom:6px;}
+  .ro-summary-card .value{font-size:24px;font-weight:800;color:#fff;}
+  .ro-summary-card .value small{font-size:13px;color:var(--text-dim);font-weight:500;}
+
+  .table-scroll{overflow-x:auto;margin-top:18px;}
+  .compare-table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:640px;}
+  .compare-table th,.compare-table td{border:1px solid var(--card-border);padding:10px 13px;text-align:left;}
+  .compare-table th{background:#15243f;color:var(--accent);font-size:13px;white-space:nowrap;}
+  .compare-table tr:nth-child(even) td{background:#0f1b30;}
+  .compare-table td{color:var(--text-dim);}
+
+  .chart-wrap{margin-top:30px;}
+  .chart-caption{font-size:12.5px;color:var(--text-dim);margin-top:10px;}
+  .chart-row{display:flex;justify-content:space-between;align-items:flex-end;gap:22px;padding:30px 6px 0;overflow-x:auto;}
+  .chart-col{display:flex;flex-direction:column;align-items:center;gap:8px;flex-shrink:0;}
+  .chart-bars{display:flex;align-items:flex-end;gap:6px;height:160px;}
+  .bar{width:26px;border-radius:5px 5px 0 0;position:relative;transition:height .6s ease;}
+  .bar.on{background:linear-gradient(180deg,#34d399,#059669);}
+  .bar.off{background:linear-gradient(180deg,#f87171,#b91c1c);}
+  .bar-val{position:absolute;top:-18px;left:50%;transform:translateX(-50%);font-size:10.5px;color:var(--text-dim);white-space:nowrap;}
+  .chart-col .qp-label{font-size:12px;color:var(--text-dim);}
+  .chart-legend{display:flex;gap:18px;justify-content:center;margin-top:16px;font-size:12.5px;color:var(--text-dim);}
+  .chart-legend span{display:flex;align-items:center;gap:6px;}
+  .chart-legend i{width:12px;height:12px;border-radius:3px;display:inline-block;}
+
+  /* ---------- Practice ---------- */
+  .practice-list{display:flex;flex-direction:column;gap:16px;margin-top:18px;}
+  .practice-item{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:16px 20px;}
+  .practice-item h3{font-size:15px;color:#fff;margin-bottom:8px;}
+  .practice-item p{font-size:13.5px;color:var(--text-dim);margin:0 0 10px;}
+  pre{
+    background:#070c17;border:1px solid var(--card-border);border-radius:9px;
+    padding:12px 14px;overflow-x:auto;font-size:12.8px;margin:0;
+  }
+  code{color:#7dd3fc;font-family:Consolas,"Cascadia Mono",monospace;}
+
+  footer{max-width:1100px;margin:0 auto;padding:30px 24px 60px;color:var(--text-dim);font-size:12.5px;}
+
+  @media (max-width:640px){
+    .ro-lane{flex-wrap:wrap;}
+    .lane-label{width:100%;margin-bottom:4px;}
+    .section{padding:40px 18px;}
+  }
+</style>
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">RDMA <span>&</span> PCIe RO 可视化</div>
+  <nav id="navLinks">
+    <a href="#overview">原理概述</a>
+    <a href="#workflow">工作流程</a>
+    <a href="#ro-intro">RO 原理</a>
+    <a href="#ro-compare">开启前后对比</a>
+    <a href="#practice">实践建议</a>
+    <a href="rdma_numa_ro_quant.html">跨 NUMA 定量分析 ↗</a>
+  </nav>
+</header>
+
+<section class="hero">
+  <h1>RDMA 网卡工作原理<br><em>与 PCIe Relaxed Ordering(RO)</em> 性能对比</h1>
+  <p class="subtitle">从内存注册、提交工作请求到硬件DMA与远端零拷贝写入,拆解RDMA数据面全流程;并通过可交互的模拟动画,直观对比开启/关闭 PCIe Relaxed Ordering 前后,网卡在多并发场景下的行为与性能差异。</p>
+  <div class="hero-badges">
+    <span><b>内核旁路</b> Kernel Bypass</span>
+    <span><b>零拷贝</b> Zero Copy</span>
+    <span><b>CPU旁路</b> CPU Offload</span>
+    <span><b>RO</b> PCIe Relaxed Ordering</span>
+  </div>
+</section>
+
+<!-- ============ 01 Overview ============ -->
+<section id="overview" class="section">
+  <h2><span class="num">01</span> 原理概述</h2>
+  <p class="section-lead">RDMA(Remote Direct Memory Access,远程直接内存访问)允许一台主机的网卡直接读写另一台主机上已注册的内存,全程无需对端CPU参与、无需内核态多次拷贝。其性能优势建立在三大支柱之上:</p>
+  <div class="pillars">
+    <div class="pillar-card">
+      <div class="pillar-icon">🧩</div>
+      <h3>内核旁路<span>Kernel Bypass</span></h3>
+      <p>用户态程序通过 Verbs API(libibverbs)直接操作网卡硬件队列,避免系统调用与内核态/用户态上下文切换开销。</p>
+    </div>
+    <div class="pillar-card">
+      <div class="pillar-icon">⚡</div>
+      <h3>零拷贝<span>Zero Copy</span></h3>
+      <p>数据直接在已注册内存(MR)与网卡之间DMA搬运,不经过内核缓冲区的多次中转拷贝。</p>
+    </div>
+    <div class="pillar-card">
+      <div class="pillar-icon">🧠</div>
+      <h3>CPU旁路<span>CPU Offload</span></h3>
+      <p>远端数据搬运与协议处理完全由远端网卡硬件独立完成,远端CPU全程不被打断、不参与拷贝。</p>
+    </div>
+  </div>
+
+  <h3 class="sub-title">关键术语速查</h3>
+  <div class="glossary">
+    <div class="g-item"><b>QP</b>Queue Pair,发送队列SQ与接收队列RQ的集合,是RDMA通信的基本单元</div>
+    <div class="g-item"><b>SQ / RQ</b>发送队列 / 接收队列,存放待处理的工作请求 WQE</div>
+    <div class="g-item"><b>CQ</b>Completion Queue,完成队列,存放操作完成事件 CQE</div>
+    <div class="g-item"><b>WR / WQE</b>Work Request / Work Queue Element,描述一次 SEND / WRITE / READ 操作</div>
+    <div class="g-item"><b>CQE</b>Completion Queue Entry,表示某个 WR 已处理完成</div>
+    <div class="g-item"><b>MR</b>Memory Region,注册到网卡的内存区域,拥有本地/远程密钥 lkey / rkey</div>
+    <div class="g-item"><b>PD</b>Protection Domain,保护域,隔离不同 QP / MR 的访问权限</div>
+    <div class="g-item"><b>RC / UD</b>Reliable Connection 可靠连接 / Unreliable Datagram 不可靠数据报,两种QP传输模式</div>
+    <div class="g-item"><b>RoCE / IB</b>RDMA over Converged Ethernet / InfiniBand,两种主流承载网络</div>
+  </div>
+</section>
+
+<!-- ============ 02 Workflow ============ -->
+<section id="workflow" class="section wide">
+  <h2><span class="num">02</span> RDMA 工作流程</h2>
+  <p class="section-lead">下面以一次 <b>RDMA WRITE</b> 为例,按时间顺序拆解网卡从提交请求到完成通知的完整数据面流程。点击「下一步」或「自动播放」查看每一步具体发生了什么。</p>
+
+  <p class="workflow-hint">💡 图表较宽,可左右滑动查看完整流程</p>
+  <div class="workflow-scroll">
+    <div class="workflow-stage" id="workflowStage">
+      <svg id="flowSvg" width="1260" height="380" viewBox="0 0 1260 380">
+        <path id="p-app-queues" class="flow-path" d="M160,72 L230,72"></path>
+        <path id="p-queues-lnic" class="flow-path" d="M390,72 Q470,90 540,150"></path>
+        <path id="p-lnic-fabric" class="flow-path" d="M620,205 L690,205"></path>
+        <path id="p-fabric-rnic" class="flow-path" d="M840,205 L910,205"></path>
+        <path id="p-rnic-rmem" class="flow-path" d="M990,150 Q1075,90 1160,84"></path>
+        <path id="p-return-a" class="flow-path dashed" d="M990,260 Q765,335 540,260"></path>
+        <path id="p-return-b" class="flow-path dashed" d="M540,260 Q400,130 310,104"></path>
+        <circle id="packetDot" r="7" opacity="0"></circle>
+      </svg>
+      <div class="wnode" id="n-app" style="left:20px;top:40px;width:140px;height:64px;">应用程序<br>Local App</div>
+      <div class="wnode" id="n-queues" style="left:230px;top:40px;width:160px;height:64px;">QP 队列对<br>SQ / RQ / CQ</div>
+      <div class="wnode big" id="n-lnic" style="left:460px;top:150px;width:160px;height:110px;">本地 RNIC<br>(DMA引擎)</div>
+      <div class="wnode" id="n-fabric" style="left:690px;top:175px;width:150px;height:60px;">网络交换机<br>IB / RoCE Fabric</div>
+      <div class="wnode big" id="n-rnic" style="left:910px;top:150px;width:160px;height:110px;">远端 RNIC</div>
+      <div class="wnode" id="n-rmem" style="left:1080px;top:20px;width:160px;height:64px;">远端内存<br>(已注册 MR)</div>
+    </div>
+  </div>
+
+  <div class="flow-legend">
+    <span><i class="swatch"></i> 数据 / 控制路径</span>
+    <span><i class="swatch dash"></i> 完成通知路径(ACK / CQE / Poll)</span>
+    <span><i class="swatch dot"></i> 传输中的数据或事件</span>
+  </div>
+
+  <div class="workflow-controls">
+    <button id="btnPrev" class="btn">← 上一步</button>
+    <button id="btnPlay" class="btn primary">▶ 自动播放</button>
+    <button id="btnNext" class="btn">下一步 →</button>
+    <button id="btnReset" class="btn ghost">↺ 重置</button>
+  </div>
+  <div class="step-dots" id="stepDots"></div>
+  <div class="step-detail">
+    <h3 id="stepTitle"></h3>
+    <p id="stepDesc"></p>
+  </div>
+</section>
+
+<!-- ============ 03 RO intro ============ -->
+<section id="ro-intro" class="section">
+  <h2><span class="num">03</span> 什么是 PCIe Relaxed Ordering(RO)</h2>
+  <p class="section-lead">要理解「开启 RO」为何会显著影响 RDMA 网卡性能,需要先了解 PCIe 默认的事务排序规则。</p>
+
+  <div class="two-col">
+    <div class="info-card">
+      <h3>① PCIe 默认排序规则</h3>
+      <p>PCIe 基于"生产者-消费者"模型,默认要求事务层报文(TLP)严格按发出顺序被观察到完成——即便目标地址完全无关,后发出的写请求也不允许先于先发出的写请求完成,以兼容对内存序敏感的传统设备语义。</p>
+    </div>
+    <div class="info-card">
+      <h3>② RNIC 为何对排序敏感</h3>
+      <p>RDMA 网卡常同时为大量 QP、多个并发连接向主机内存执行 DMA 写(数据写入 + CQE 写入)。当这些写操作经过同一 Root Complex 或多级 PCIe Switch 时,严格排序会让偶发变慢的事务,阻塞排在其后、本来毫不相关的其它事务——即「队头阻塞」(Head-of-Line Blocking, HOLB)。</p>
+    </div>
+    <div class="info-card">
+      <h3>③ Relaxed Ordering 属性位</h3>
+      <p>PCIe 规范允许在 TLP 头部设置 "Relaxed Ordering" 属性位,显式告知 Root Complex / Switch:这些事务之间没有顺序依赖,允许乱序完成。网卡固件 / 驱动可对符合条件的 DMA 事务开启该属性。</p>
+    </div>
+    <div class="info-card">
+      <h3>④ 为什么对 RDMA 是安全的</h3>
+      <p>RDMA 并不依赖 PCIe 层面的隐式内存序来保证正确性——操作是否完成,始终通过显式的完成队列 CQE 来判定。因此为 RNIC 开启 RO 通常不会破坏 RDMA 语义,这也是其被主流 RNIC 厂商(如 NVIDIA/Mellanox ConnectX 系列)推荐甚至默认开启的原因。</p>
+    </div>
+  </div>
+
+  <div class="pcie-topo-row">
+    <div class="topo-box">CPU /<br>Root Complex</div>
+    <div class="topo-arrow">⇄</div>
+    <div class="topo-box">PCIe Switch<br><small style="color:var(--text-dim);font-size:11px;">(可选,多级拓扑)</small></div>
+    <div class="topo-arrow">⇄</div>
+    <div class="topo-box highlight">RNIC<br><small style="color:var(--text-dim);font-size:11px;">RDMA 网卡</small></div>
+  </div>
+  <p class="topo-caption">严格排序下,Root Complex / Switch 需保证所有经过的 TLP 按序完成;开启 RO 后,被标记的事务可绕开这一约束,独立、乱序地完成。</p>
+</section>
+
+<!-- ============ 04 RO compare ============ -->
+<section id="ro-compare" class="section">
+  <h2><span class="num">04</span> RO 开启前后对比</h2>
+  <p class="section-lead">下面用一个简化模拟:网卡同时向主机内存发起 5 个独立的 DMA 写(例如来自不同 QP 的数据 / CQE 写入),其中 1 个请求(#2)因偶发原因变慢。切换开关,观察严格排序与松弛排序下,这些请求的完成行为有何不同。</p>
+
+  <div class="note-box">⚠️ 以下动画为概念性模拟,用于直观理解 PCIe RO 消除"队头阻塞"的机制,时间数值为示意性示例,并非真实硬件 benchmark 结果。实际收益因硬件平台、PCIe 拓扑、消息大小与并发 QP 数量而异。</div>
+
+  <div class="ro-controls">
+    <div class="ro-switch-wrap">
+      <span class="ro-label off">RO 关闭(严格顺序)</span>
+      <label class="switch">
+        <input type="checkbox" id="roSwitch">
+        <span class="slider"></span>
+      </label>
+      <span class="ro-label on">RO 开启(松弛排序)</span>
+    </div>
+    <button id="runSimBtn" class="btn primary">▶ 运行模拟</button>
+  </div>
+
+  <div class="ro-stage" id="roStage"></div>
+
+  <div class="ro-summary" id="roSummary">
+    <div class="ro-summary-card">
+      <div class="label">全部请求确认完成耗时</div>
+      <div class="value" id="sumTotal">--</div>
+    </div>
+    <div class="ro-summary-card">
+      <div class="label">非慢请求(#1 #3 #4 #5)平均可见延迟</div>
+      <div class="value" id="sumAvg">--</div>
+    </div>
+  </div>
+
+  <div class="table-scroll">
+    <table class="compare-table">
+      <tr><th>对比维度</th><th>RO 关闭(严格顺序)</th><th>RO 开启(松弛排序)</th></tr>
+      <tr><td>PCIe 事务完成顺序</td><td>必须严格按发出顺序完成</td><td>允许无关事务乱序完成</td></tr>
+      <tr><td>队头阻塞(HOLB)</td><td>明显,慢请求会阻塞后续独立请求</td><td>基本消除</td></tr>
+      <tr><td>多 QP / 多流吞吐扩展性</td><td>并发越高,相对损失越大</td><td>接近线性扩展</td></tr>
+      <tr><td>时延抖动</td><td>较大,受队列排队影响</td><td>较小,更稳定</td></tr>
+      <tr><td>单 QP / 小规模场景影响</td><td>影响较小</td><td>提升有限但通常仍为正</td></tr>
+      <tr><td>典型受益场景</td><td>—</td><td>多机分布式训练 / 推理、NCCL / HCCL 多QP通信、RDMA存储等</td></tr>
+      <tr><td>生效前提</td><td>—</td><td>网卡固件 + 驱动 + BIOS / Root Complex / Switch 三方均需支持并启用</td></tr>
+    </table>
+  </div>
+
+  <div class="chart-wrap">
+    <h3 class="sub-title" style="margin-top:0;">典型趋势示意:不同并发 QP 数下的相对带宽</h3>
+    <div class="chart-row" id="chartRow"></div>
+    <div class="chart-legend">
+      <span><i style="background:linear-gradient(180deg,#34d399,#059669);"></i> RO 开启(基准 100%)</span>
+      <span><i style="background:linear-gradient(180deg,#f87171,#b91c1c);"></i> RO 关闭(相对占比)</span>
+    </div>
+    <p class="chart-caption">以上为典型趋势示意(并发 QP 越多,HOLB 影响越明显),并非具体型号实测数据;不同网卡/平台的实际数值会有差异。</p>
+  </div>
+</section>
+
+<!-- ============ 05 Practice ============ -->
+<section id="practice" class="section">
+  <h2><span class="num">05</span> 实践建议</h2>
+  <p class="section-lead">在真实环境中确认与开启 PCIe Relaxed Ordering,通常需要以下几步:</p>
+
+  <div class="practice-list">
+    <div class="practice-item">
+      <h3>1. 查看设备是否支持 / 已开启 RO</h3>
+      <p>使用 lspci 查看目标网卡 PCIe 设备能力寄存器与控制寄存器中的 RlxdOrd 位:</p>
+      <pre><code>lspci -vvv -s &lt;BDF&gt; | grep -i RlxdOrd
+# DevCap 中 RlxdOrd+ 表示硬件支持; DevCtl 中 RlxdOrd+ 表示已启用</code></pre>
+    </div>
+    <div class="practice-item">
+      <h3>2. 针对 NVIDIA / Mellanox ConnectX 系列网卡</h3>
+      <p>可通过 mlxconfig 查询与设置写排序相关参数(具体参数名以网卡固件文档为准),修改后通常需要固件重置或重启生效:</p>
+      <pre><code>mlxconfig -d /dev/mst/mtXXXX_pciconf0 query | grep -i order
+mlxconfig -d /dev/mst/mtXXXX_pciconf0 set PCI_WR_ORDERING=1
+mlxfwreset -d /dev/mst/mtXXXX_pciconf0 reset</code></pre>
+    </div>
+    <div class="practice-item">
+      <h3>3. 确认 BIOS / Root Complex / Switch 均支持</h3>
+      <p>部分服务器 BIOS 中存在 "PCIe Relaxed Ordering" 开关;若链路中存在 PCIe Switch / Retimer,也需确认其固件支持透传 RO 属性位,否则网卡侧开启也无法生效。</p>
+    </div>
+    <div class="practice-item">
+      <h3>4. 开启前后对比验证</h3>
+      <p>使用 perftest 工具族(ib_write_bw / ib_read_bw / ib_send_bw 等),在多 QP 并发场景下分别测试开启前后的带宽与时延,对比实际收益:</p>
+      <pre><code>ib_write_bw -d &lt;dev&gt; -q 16 -s 65536 --report_gbits   # 服务端
+ib_write_bw -d &lt;dev&gt; -q 16 -s 65536 --report_gbits &lt;server_ip&gt;  # 客户端</code></pre>
+    </div>
+    <div class="practice-item">
+      <h3>5. 注意事项</h3>
+      <p>RO 的收益在单 QP / 小规模测试中可能不明显,在多 QP、多并发流、多级 PCIe 拓扑下收益更显著;不同厂商(NVIDIA/Mellanox、Intel、Huawei 等)网卡的具体配置方式不同,请以官方文档和实测数据为准。</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  本页面内容基于 RDMA / InfiniBand / RoCE 及 PCIe 规范公开技术原理整理,用于教学与原理演示;文中模拟动画与具体数值均为示意性示例。实际部署请以具体网卡厂商官方文档与实测数据为准。
+</footer>
+
+<script>
+/* ============ Nav active highlight ============ */
+(function(){
+  var navLinks = document.querySelectorAll('#navLinks a');
+  var sections = document.querySelectorAll('section[id]');
+  var obs = new IntersectionObserver(function(entries){
+    entries.forEach(function(e){
+      if(e.isIntersecting){
+        navLinks.forEach(function(l){ l.classList.remove('active'); });
+        var link = document.querySelector('#navLinks a[href="#'+e.target.id+'"]');
+        if(link) link.classList.add('active');
+      }
+    });
+  }, {rootMargin:'-35% 0px -55% 0px'});
+  sections.forEach(function(s){ obs.observe(s); });
+})();
+
+/* ============ Workflow animation ============ */
+(function(){
+  var steps = [
+    {
+      title:'① 内存注册 Memory Registration',
+      desc:'应用程序调用 ibv_reg_mr() 等接口,将一块虚拟内存注册到网卡(RNIC),该内存被锁页(pin)并生成本地密钥 lkey 与远程密钥 rkey。只有注册过的内存才能被网卡直接 DMA 访问。',
+      nodes:['app','rmem'], paths:[], dot:null
+    },
+    {
+      title:'② 建立连接 QP 状态机',
+      desc:'创建队列对 QP(发送队列SQ + 接收队列RQ)与完成队列CQ,并交换 QPN / GID / PSN 等信息,驱动QP完成 RESET → INIT → RTR → RTS 的状态迁移,建立可靠连接(RC)。',
+      nodes:['queues','lnic','fabric','rnic'], paths:[], dot:null
+    },
+    {
+      title:'③ 提交工作请求 Post Send WR',
+      desc:'应用在发送队列 SQ 中构造一个工作队列元素 WQE(例如一次 RDMA WRITE),描述本地数据地址、长度、lkey,以及远端地址与 rkey。',
+      nodes:['app','queues'], paths:['p-app-queues'],
+      dot:{path:'p-app-queues', reverse:false}
+    },
+    {
+      title:'④ 敲响门铃 Ring Doorbell',
+      desc:'应用通过 MMIO 写操作"敲响doorbell"通知网卡硬件有新的 WQE 待处理,网卡随即通过 PCIe 发起 DMA 读取该 WQE 的内容。',
+      nodes:['queues','lnic'], paths:['p-queues-lnic'],
+      dot:{path:'p-queues-lnic', reverse:false}
+    },
+    {
+      title:'⑤ 硬件 DMA 读取数据',
+      desc:'网卡硬件根据 WQE 中的地址,通过 PCIe 总线向主机内存发起 DMA 读请求,取出待发送的实际数据。这一环节正是 PCIe 事务排序(及下文 RO 开关)发挥作用的关键位置。',
+      nodes:['lnic'], paths:[], dot:null
+    },
+    {
+      title:'⑥ 网络传输 Transmit over Fabric',
+      desc:'本地 RNIC 将数据封装为 RDMA 传输层报文(InfiniBand 或 RoCEv2),通过交换机 / 网络结构发送至远端 RNIC。',
+      nodes:['lnic','fabric','rnic'], paths:['p-lnic-fabric','p-fabric-rnic'],
+      dot:{sequence:[{path:'p-lnic-fabric',reverse:false},{path:'p-fabric-rnic',reverse:false}]}
+    },
+    {
+      title:'⑦ 远端直接内存写入(零拷贝)',
+      desc:'远端 RNIC 收到报文后,依据报文中的 rkey 与地址信息,直接通过 DMA 将数据写入远端已注册的目标内存——全程远端 CPU 不被打断、不参与任何数据拷贝,这正是 RDMA "零拷贝 + CPU旁路" 的核心体现。',
+      nodes:['rnic','rmem'], paths:['p-rnic-rmem'],
+      dot:{path:'p-rnic-rmem', reverse:false}
+    },
+    {
+      title:'⑧ 确认与生成完成事件 CQE',
+      desc:'(可靠连接模式下)收到远端确认后,本地 RNIC 在完成队列 CQ 中生成一条完成队列项 CQE,标志该 WR 已成功完成。',
+      nodes:['rnic','lnic','queues'], paths:['p-return-a','p-return-b'],
+      dot:{sequence:[{path:'p-return-a',reverse:false},{path:'p-return-b',reverse:false}]}
+    },
+    {
+      title:'⑨ 轮询完成 Poll Completion',
+      desc:'应用通过 ibv_poll_cq() 轮询(或等待事件通知)获取 CQE,得知该操作已完成,可安全地复用或释放相关资源。',
+      nodes:['queues','app'], paths:['p-app-queues'],
+      dot:{path:'p-app-queues', reverse:true}
+    }
+  ];
+
+  var currentStep = 0, playing = false, playTimer = null;
+
+  function clearHighlights(){
+    document.querySelectorAll('.wnode').forEach(function(n){ n.classList.remove('active'); });
+    document.querySelectorAll('.flow-path').forEach(function(p){ p.classList.remove('active'); });
+  }
+
+  function updateDots(){
+    var wrap = document.getElementById('stepDots');
+    wrap.innerHTML = '';
+    steps.forEach(function(s, idx){
+      var d = document.createElement('span');
+      d.className = 'dot' + (idx === currentStep ? ' active' : '');
+      d.title = s.title;
+      d.addEventListener('click', function(){ stopPlay(); showStep(idx); });
+      wrap.appendChild(d);
+    });
+  }
+
+  function animateAlongPath(pathEl, duration, reverse, cb){
+    var len = pathEl.getTotalLength();
+    var t0 = performance.now();
+    var dot = document.getElementById('packetDot');
+    dot.setAttribute('opacity','1');
+    function frame(now){
+      var t = Math.min(1, (now - t0) / duration);
+      var dist = reverse ? (1 - t) * len : t * len;
+      var pt = pathEl.getPointAtLength(dist);
+      dot.setAttribute('cx', pt.x);
+      dot.setAttribute('cy', pt.y);
+      if(t < 1) requestAnimationFrame(frame);
+      else if(cb) cb();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function runDotAnimation(s){
+    var dot = document.getElementById('packetDot');
+    if(!s.dot){ dot.setAttribute('opacity','0'); return; }
+    if(s.dot.sequence){
+      var idx = 0;
+      (function next(){
+        if(idx >= s.dot.sequence.length) return;
+        var seg = s.dot.sequence[idx];
+        var pathEl = document.getElementById(seg.path);
+        animateAlongPath(pathEl, 700, seg.reverse, function(){ idx++; next(); });
+      })();
+    } else {
+      var pathEl = document.getElementById(s.dot.path);
+      animateAlongPath(pathEl, 800, s.dot.reverse);
+    }
+  }
+
+  function showStep(i){
+    currentStep = Math.max(0, Math.min(steps.length - 1, i));
+    var s = steps[currentStep];
+    clearHighlights();
+    s.nodes.forEach(function(id){
+      var el = document.getElementById('n-' + id);
+      if(el) el.classList.add('active');
+    });
+    s.paths.forEach(function(id){
+      var el = document.getElementById(id);
+      if(el) el.classList.add('active');
+    });
+    document.getElementById('stepTitle').textContent = s.title;
+    document.getElementById('stepDesc').textContent = s.desc;
+    updateDots();
+    runDotAnimation(s);
+  }
+
+  function stopPlay(){
+    playing = false;
+    clearTimeout(playTimer);
+    document.getElementById('btnPlay').textContent = '▶ 自动播放';
+  }
+
+  document.getElementById('btnPrev').onclick = function(){ stopPlay(); showStep(currentStep - 1); };
+  document.getElementById('btnNext').onclick = function(){ stopPlay(); showStep(currentStep + 1); };
+  document.getElementById('btnReset').onclick = function(){ stopPlay(); showStep(0); };
+  document.getElementById('btnPlay').onclick = function(){
+    if(playing){ stopPlay(); return; }
+    playing = true;
+    document.getElementById('btnPlay').textContent = '⏸ 暂停';
+    (function tick(){
+      showStep(currentStep);
+      if(currentStep >= steps.length - 1){ stopPlay(); return; }
+      playTimer = setTimeout(function(){ currentStep++; tick(); }, 1900);
+    })();
+  };
+
+  showStep(0);
+})();
+
+/* ============ RO simulation ============ */
+(function(){
+  var packets = [
+    {label:'DMA写 #1', time:320, slow:false},
+    {label:'DMA写 #2', time:1400, slow:true},
+    {label:'DMA写 #3', time:300, slow:false},
+    {label:'DMA写 #4', time:340, slow:false},
+    {label:'DMA写 #5', time:300, slow:false}
+  ];
+  var MAXT = 1500;
+  var simTimers = [];
+
+  function buildLanes(){
+    var stage = document.getElementById('roStage');
+    stage.innerHTML = '';
+    packets.forEach(function(p, idx){
+      var lane = document.createElement('div');
+      lane.className = 'ro-lane';
+      lane.innerHTML =
+        '<div class="lane-label">' + p.label + (p.slow ? ' <span class="tag slow">慢请求</span>' : '') + '</div>' +
+        '<div class="lane-track"><div class="lane-work" id="work-' + idx + '"></div><div class="lane-wait" id="wait-' + idx + '"></div></div>' +
+        '<div class="lane-done" id="done-' + idx + '">✓</div>' +
+        '<div class="lane-time" id="time-' + idx + '">--</div>';
+      stage.appendChild(lane);
+    });
+    var axisRow = document.createElement('div');
+    axisRow.className = 'ro-lane';
+    axisRow.innerHTML =
+      '<div class="lane-label"></div>' +
+      '<div class="lane-track axis-track">' + [0,300,600,900,1200,1500].map(function(t){ return '<span>' + t + 'ms</span>'; }).join('') + '</div>' +
+      '<div class="lane-done"></div><div class="lane-time"></div>';
+    stage.appendChild(axisRow);
+  }
+  buildLanes();
+
+  function clearSim(){
+    simTimers.forEach(function(id){ clearTimeout(id); });
+    simTimers = [];
+    document.getElementById('roSummary').classList.remove('show');
+    packets.forEach(function(p, idx){
+      var work = document.getElementById('work-' + idx);
+      var wait = document.getElementById('wait-' + idx);
+      var done = document.getElementById('done-' + idx);
+      var time = document.getElementById('time-' + idx);
+      work.style.transition = 'none';
+      work.style.width = '0%';
+      wait.style.transition = 'none';
+      wait.style.left = '0%';
+      wait.style.width = '0%';
+      done.style.opacity = '0';
+      time.textContent = '--';
+    });
+  }
+
+  function runSimulation(){
+    clearSim();
+    var roOn = document.getElementById('roSwitch').checked;
+    var cum = 0;
+    var retire = packets.map(function(p){
+      if(roOn) return p.time;
+      cum = Math.max(cum, p.time);
+      return cum;
+    });
+
+    requestAnimationFrame(function(){
+      requestAnimationFrame(function(){
+        packets.forEach(function(p, idx){
+          var work = document.getElementById('work-' + idx);
+          var wait = document.getElementById('wait-' + idx);
+          var done = document.getElementById('done-' + idx);
+          var time = document.getElementById('time-' + idx);
+          var workPct = (p.time / MAXT * 100);
+          var retirePct = (retire[idx] / MAXT * 100);
+
+          work.style.transition = 'width ' + p.time + 'ms linear';
+          work.style.width = workPct + '%';
+
+          if(retire[idx] > p.time){
+            var id1 = setTimeout(function(){
+              wait.style.left = workPct + '%';
+              wait.style.transition = 'width ' + (retire[idx] - p.time) + 'ms linear';
+              wait.style.width = (retirePct - workPct) + '%';
+            }, p.time);
+            simTimers.push(id1);
+          }
+
+          var id2 = setTimeout(function(){
+            done.style.opacity = '1';
+            time.textContent = retire[idx] + 'ms';
+          }, retire[idx] + 40);
+          simTimers.push(id2);
+        });
+
+        var maxRetire = Math.max.apply(null, retire);
+        var nonSlow = packets.map(function(p,idx){ return {slow:p.slow, r:retire[idx]}; }).filter(function(x){ return !x.slow; });
+        var avg = Math.round(nonSlow.reduce(function(sum,x){ return sum + x.r; }, 0) / nonSlow.length);
+        var id3 = setTimeout(function(){
+          document.getElementById('sumTotal').textContent = maxRetire + 'ms';
+          document.getElementById('sumAvg').textContent = avg + 'ms';
+          document.getElementById('roSummary').classList.add('show');
+        }, maxRetire + 80);
+        simTimers.push(id3);
+      });
+    });
+  }
+
+  document.getElementById('runSimBtn').onclick = runSimulation;
+  document.getElementById('roSwitch').onchange = runSimulation;
+  window.addEventListener('load', function(){ setTimeout(runSimulation, 500); });
+})();
+
+/* ============ Throughput chart ============ */
+(function(){
+  var data = [
+    {qp:1, on:100, off:92},
+    {qp:4, on:100, off:80},
+    {qp:8, on:100, off:68},
+    {qp:16, on:100, off:58},
+    {qp:32, on:100, off:50}
+  ];
+  var row = document.getElementById('chartRow');
+  data.forEach(function(d){
+    var col = document.createElement('div');
+    col.className = 'chart-col';
+    col.innerHTML =
+      '<div class="chart-bars">' +
+        '<div class="bar on" style="height:' + (d.on/100*160) + 'px;"><span class="bar-val">' + d.on + '%</span></div>' +
+        '<div class="bar off" style="height:' + (d.off/100*160) + 'px;"><span class="bar-val">' + d.off + '%</span></div>' +
+      '</div>' +
+      '<div class="qp-label">QP=' + d.qp + '</div>';
+    row.appendChild(col);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>跨 NUMA 同时写为何掉带宽？PCIe 保序 × 信用反压 定量拆解</title>
+<style>
+:root{
+  --bg:#0a1120;--bg-soft:#0f1b30;--card:#121f38;--card-border:#223354;
+  --text:#e7edf7;--dim:#93a4c3;--accent:#38bdf8;
+  --local:#38bdf8;--remote:#fb923c;--wait:#facc15;--bad:#f87171;--good:#34d399;
+  --radius:14px;
+}
+*{box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+body{
+  margin:0;color:var(--text);
+  background:radial-gradient(1100px 520px at 85% -8%,#16295180 0%,transparent 60%),
+             radial-gradient(900px 480px at -10% 30%,#2a183a55 0%,transparent 60%),var(--bg);
+  font-family:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;line-height:1.7;
+}
+h1,h2,h3{color:#fff;margin:0 0 12px;}
+p{margin:0 0 12px;}
+b{color:#fff;}
+code{font-family:Consolas,"Cascadia Mono",monospace;color:#7dd3fc;}
+
+.topnav{position:sticky;top:0;z-index:50;display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:12px 26px;background:rgba(10,17,32,.84);backdrop-filter:blur(10px);border-bottom:1px solid var(--card-border);flex-wrap:wrap;}
+.brand{font-weight:800;color:#fff;white-space:nowrap;}
+.brand span{color:var(--remote);}
+.topnav nav{display:flex;gap:4px;flex-wrap:wrap;}
+.topnav a{color:var(--dim);text-decoration:none;font-size:13.5px;padding:7px 12px;border-radius:8px;transition:.2s;white-space:nowrap;}
+.topnav a:hover{color:#fff;background:#16233c;}
+.topnav a.active{color:#fff;background:#16304f;box-shadow:inset 0 0 0 1px rgba(56,189,248,.4);}
+.topnav a.ext{color:#a5b4fc;}
+
+.hero{max-width:1080px;margin:0 auto;padding:60px 24px 30px;text-align:center;}
+.hero h1{font-size:clamp(22px,3.4vw,34px);line-height:1.45;}
+.hero h1 em{font-style:normal;color:var(--accent);}
+.hero h1 em.r{color:var(--remote);}
+.hero .subtitle{color:var(--dim);font-size:15px;max-width:780px;margin:0 auto 22px;}
+.oneliner{display:inline-block;text-align:left;max-width:860px;background:linear-gradient(135deg,rgba(56,189,248,.10),rgba(251,146,60,.10));
+  border:1px solid #2c4672;border-radius:12px;padding:14px 18px;font-size:14.5px;color:#dbe6f7;}
+
+.section{max-width:1180px;margin:0 auto;padding:50px 24px;border-top:1px solid var(--card-border);}
+.section.wide{max-width:1320px;}
+.section h2{font-size:22px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+.num{font-size:13px;color:var(--accent);background:#102039;border:1px solid #1d3a5e;padding:4px 10px;border-radius:7px;font-weight:700;}
+.section-lead{color:var(--dim);font-size:14.5px;max-width:900px;}
+
+.card{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:18px 20px;}
+.card h3{font-size:16px;margin-bottom:10px;}
+.card ul,.card ol{margin:0;padding-left:20px;color:var(--dim);font-size:14px;}
+.card li{margin-bottom:6px;}
+
+.scn-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:18px;margin-top:18px;}
+@media (max-width:960px){.scn-grid{grid-template-columns:1fr;}}
+.scn-left{display:flex;flex-direction:column;gap:16px;}
+.chip{display:inline-block;font-size:12.5px;padding:1px 9px;border-radius:999px;margin:2px 2px;font-weight:600;}
+.chip.l{background:rgba(56,189,248,.15);color:#7dd3fc;border:1px solid rgba(56,189,248,.45);}
+.chip.r{background:rgba(251,146,60,.15);color:#fdba74;border:1px solid rgba(251,146,60,.45);}
+.seq-label{font-size:13px;color:var(--dim);margin:12px 0 6px;}
+.seq{display:flex;flex-wrap:wrap;gap:4px;align-items:center;}
+.seq .blk{font-size:12px;font-weight:700;padding:4px 10px;border-radius:6px;color:#06101f;}
+.seq .blk.l{background:var(--local);}
+.seq .blk.r{background:var(--remote);}
+.seq .more{color:var(--dim);font-size:13px;margin-left:4px;}
+
+.param-panel{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:18px 20px;position:relative;}
+.param-panel h3{font-size:16px;margin-bottom:12px;}
+.prow{margin-bottom:13px;}
+.ptop{display:flex;justify-content:space-between;align-items:baseline;font-size:13.5px;color:var(--dim);}
+.ptop b{color:#fff;font-variant-numeric:tabular-nums;font-size:14px;}
+.phint{font-size:11.5px;color:#6f82a6;}
+input[type=range]{width:100%;accent-color:var(--accent);margin:4px 0 0;}
+select{background:#0d1830;color:var(--text);border:1px solid var(--card-border);border-radius:7px;padding:5px 8px;font-size:13px;width:100%;margin-top:4px;}
+.param-panel .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+
+.btn{background:#16233c;color:var(--text);border:1px solid var(--card-border);padding:8px 15px;border-radius:9px;font-size:13.5px;cursor:pointer;transition:.2s;}
+.btn:hover{background:#1b2c4b;border-color:#355685;}
+.btn.primary{background:linear-gradient(135deg,#38bdf8,#6366f1);border:none;color:#06101f;font-weight:700;}
+.btn.ghost{background:transparent;}
+
+.anim-controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:14px 0 14px;}
+.seg{display:inline-flex;background:#0d1830;border:1px solid var(--card-border);border-radius:10px;padding:3px;}
+.seg button{background:transparent;border:none;color:var(--dim);padding:7px 14px;border-radius:8px;cursor:pointer;font-size:13.5px;}
+.seg button.on{background:#1d3558;color:#fff;box-shadow:inset 0 0 0 1px rgba(56,189,248,.45);}
+.ro-wrap{display:flex;align-items:center;gap:10px;background:#0d1830;border:1px solid var(--card-border);padding:6px 14px;border-radius:999px;font-size:13px;}
+.ro-wrap .off{color:var(--bad);}
+.ro-wrap .on{color:var(--good);}
+.switch{position:relative;display:inline-block;width:48px;height:26px;}
+.switch input{opacity:0;width:0;height:0;}
+.slider{position:absolute;cursor:pointer;inset:0;background:#8a3a3a;transition:.3s;border-radius:26px;}
+.slider:before{position:absolute;content:"";height:20px;width:20px;left:3px;bottom:3px;background:#fff;transition:.3s;border-radius:50%;}
+.switch input:checked + .slider{background:#1f8a63;}
+.switch input:checked + .slider:before{transform:translateX(22px);}
+.speed{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:6px;}
+.speed select{width:auto;margin:0;}
+
+.canvas-wrap{background:linear-gradient(180deg,#0d1830,#0a1426);border:1px solid var(--card-border);border-radius:var(--radius);padding:8px;overflow-x:auto;}
+#topo{width:100%;min-width:900px;height:auto;display:block;}
+.legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;font-size:12.5px;color:var(--dim);}
+.legend span{display:flex;align-items:center;gap:7px;}
+.lg{width:14px;height:14px;border-radius:3px;display:inline-block;}
+.lg.l{background:var(--local);} .lg.r{background:var(--remote);}
+.lg.w{background:repeating-linear-gradient(45deg,rgba(148,163,184,.75) 0 2px,rgba(148,163,184,.18) 2px 5px);border:1px solid #94a3b8;}
+.lg.f{background:#94a3b8;}
+.lg.res{border:1.5px dashed #94a3b8;}
+.lg.stall{background:repeating-linear-gradient(45deg,rgba(239,68,68,.75) 0 2px,rgba(239,68,68,.15) 2px 5px);}
+.lg.ow{background:rgba(250,204,21,.25);border:1px dashed #facc15;}
+
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:14px;}
+.stat{background:var(--card);border:1px solid var(--card-border);border-radius:12px;padding:12px 14px;}
+.stat .k{font-size:12px;color:var(--dim);}
+.stat .v{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums;color:#fff;}
+.stat .v small{font-size:12.5px;color:var(--dim);font-weight:500;}
+
+.tl-card{background:var(--bg-soft);border:1px solid var(--card-border);border-radius:var(--radius);padding:10px 12px;margin-top:16px;overflow-x:auto;}
+.tl-svg{width:100%;min-width:880px;display:block;}
+.tl-title{font-size:15px;font-weight:700;fill:#fff;}
+.tl-bw{font-size:14px;font-weight:700;}
+.tl-lab{font-size:12.5px;fill:#c7d3e8;}
+.tl-sub{font-size:11px;fill:#7e90b2;}
+.tl-ax{font-size:10.5px;fill:#7e90b2;}
+.tl-note{font-size:11px;font-weight:700;}
+
+.result-bars{display:flex;flex-direction:column;gap:12px;margin-top:6px;}
+.rbar{display:grid;grid-template-columns:190px 1fr 150px;align-items:center;gap:12px;font-size:13.5px;}
+.rbar .name{color:#dbe6f7;}
+.rbar .track{height:24px;background:#0d1830;border-radius:7px;overflow:hidden;border:1px solid #1b2b48;}
+.rbar .fill{height:100%;border-radius:6px;transition:width .6s ease;}
+.rbar .val{font-variant-numeric:tabular-nums;font-weight:700;text-align:right;}
+@media (max-width:700px){.rbar{grid-template-columns:1fr;}.rbar .val{text-align:left;}}
+
+.calc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:18px;}
+.fcard{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:16px 18px;}
+.fcard h3{font-size:15.5px;margin-bottom:8px;display:flex;align-items:center;gap:8px;}
+.fcard .tagline{font-size:12px;padding:1px 9px;border-radius:999px;font-weight:700;}
+.tag-ok{background:rgba(52,211,153,.15);color:var(--good);border:1px solid rgba(52,211,153,.4);}
+.tag-bad{background:rgba(248,113,113,.15);color:var(--bad);border:1px solid rgba(248,113,113,.4);}
+.formula{background:#0a1426;border-left:3px solid var(--accent);border-radius:8px;padding:10px 12px;margin:8px 0;
+  font-family:Consolas,"Cascadia Mono","Microsoft YaHei",monospace;font-size:13px;color:#cfe3ff;line-height:1.85;overflow-wrap:anywhere;}
+.formula .hl{color:#fde68a;font-weight:700;}
+.formula .g{color:var(--good);font-weight:700;}
+.formula .b{color:var(--bad);font-weight:700;}
+.fcard p{font-size:13.5px;color:var(--dim);margin:6px 0 0;}
+
+.period-box{margin-top:20px;}
+.pbar{display:flex;height:40px;border-radius:9px;overflow:hidden;border:1px solid #2a3d63;font-size:12px;font-weight:700;}
+.pbar div{display:flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden;padding:0 4px;}
+.pseg-r{background:var(--remote);color:#2b1300;}
+.pseg-l{background:var(--local);color:#04223a;}
+.pseg-wr{background:repeating-linear-gradient(45deg,rgba(250,204,21,.32) 0 6px,rgba(250,204,21,.14) 6px 12px);color:#fde68a;border-left:1px solid #facc15;border-right:1px solid #facc15;}
+.pseg-busy{background:linear-gradient(90deg,#38bdf8,#818cf8);color:#06101f;}
+.pseg-idle{background:repeating-linear-gradient(45deg,rgba(239,68,68,.55) 0 5px,rgba(239,68,68,.15) 5px 10px);color:#fecaca;}
+.pcap{font-size:12.5px;color:var(--dim);margin:6px 0 14px;}
+
+.chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-top:18px;}
+@media (max-width:520px){.chart-grid{grid-template-columns:1fr;}}
+.chart-card{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:14px 14px 8px;}
+.chart-card h3{font-size:15px;margin:0 0 2px;}
+.chart-card .cap{font-size:12.5px;color:var(--dim);margin:0 0 6px;}
+.chart-card svg{width:100%;display:block;}
+
+.takeaways{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:16px;}
+.tk.wide{grid-column:1/-1;}
+.tk{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius);padding:16px 18px;}
+.tk .ic{font-size:22px;}
+.tk h3{font-size:15px;margin:6px 0 6px;}
+.tk p{font-size:13.5px;color:var(--dim);margin:0;}
+.caveat{margin-top:20px;background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.35);border-radius:12px;padding:14px 18px;color:#fcd34d;font-size:13.5px;}
+.caveat ul{margin:6px 0 0;padding-left:20px;color:#e9d49a;}
+footer{max-width:1180px;margin:0 auto;padding:26px 24px 60px;color:var(--dim);font-size:12.5px;}
+</style>
+</head>
+<body>
+
+<header class="topnav">
+  <div class="brand">跨 NUMA 写入 <span>×</span> PCIe RO 定量拆解</div>
+  <nav id="navLinks">
+    <a href="#scenario">场景与参数</a>
+    <a href="#anim">动态图解</a>
+    <a href="#timeline">时序对比</a>
+    <a href="#calc">定量计算</a>
+    <a href="#sens">敏感性分析</a>
+    <a href="#summary">结论</a>
+    <a href="rdma_ro_visualization.html" class="ext">← RDMA 流程页</a>
+  </nav>
+</header>
+
+<section class="hero">
+  <h1>网卡亲和 CPU0：<em>单独写</em> CPU0 或 CPU1 都能打满，<br><em class="r">同时写</em>却掉带宽，开 RO 后又打满——为什么？</h1>
+  <p class="subtitle">用一个可调参数的排队模型，把「PCIe 写保序 → RC 等跨片确认 → 缓冲只进不出 → 信用耗尽 → 网卡停发」这条因果链上的每一纳秒都算出来。</p>
+  <div class="oneliner">💡 <b>一句话：</b>每次写入目的地从 CPU1 切回 CPU0，Root Complex 都要把一次「跨片确认延迟」<b>串行地</b>插进流水线。这段时间里缓冲只进不出、信用还不回去，网卡只能停发。RO 去掉的正是这次等待。</div>
+</section>
+
+<!-- ============ 01 Scenario ============ -->
+<section id="scenario" class="section">
+  <h2><span class="num">01</span> 场景设定与模型参数</h2>
+  <div class="scn-grid">
+    <div class="scn-left">
+      <div class="card">
+        <h3>🖥️ 场景</h3>
+        <ul>
+          <li>双路服务器，CPU0、CPU1 各挂本地内存；一块 <b id="sLink">200</b> Gb/s 的 RDMA 网卡插在 <b>CPU0</b> 下的 PCIe 槽位（与 CPU0 亲和）。</li>
+          <li>两条 RDMA WRITE 流同时写入本机：<span class="chip l">流 A → NUMA0（CPU0 本地内存）</span><span class="chip r">流 B → NUMA1（跨片到 CPU1）</span></li>
+          <li>两条流的报文在线路上按 <b id="sGran">4 KB</b> 交错到达；网卡把每个报文拆成若干个 <b id="sMps">256 B</b> 的 PCIe 写 TLP，依次交给 CPU0 的 Root Complex（RC）。</li>
+        </ul>
+        <div class="seq-label">于是 RC 收到的写序列是（L = 写 CPU0，R = 写 CPU1）：</div>
+        <div class="seq" id="seqChips"></div>
+      </div>
+      <div class="card">
+        <h3>📐 模型假设（简化，但保留关键机制）</h3>
+        <ol>
+          <li>RC 有 <b>C</b> 个写缓冲项，等效于网卡可用的 PCIe posted 信用。每个 TLP 从网卡发出时占用 1 项，直到这次写<b>被确认全局可见</b>才释放，并把信用还给网卡。</li>
+          <li>连续写同一个目的地时，路径本身保证顺序，RC 每隔 <b>t<sub>rc</sub></b> 就能放行一个写（流水线），不必等前一个写确认。</li>
+          <li><b>RO 关闭</b>：写入目的地切换时，RC 必须等之前<b>所有</b>写都确认后，才放行新目的地的写。</li>
+          <li><b>RO 开启</b>：没有这次等待，两个目的地各自流水。</li>
+          <li>从放行到确认的延迟：本地写为 <b>L<sub>L</sub></b>，跨片写为 <b>L<sub>R</sub></b>（包含跨片往返）。</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="param-panel">
+      <h3>⚙️ 参数（可调，全页联动）</h3>
+      <div class="row2">
+        <div class="prow">
+          <div class="ptop"><span>链路带宽</span><b id="vLink"></b></div>
+          <select id="pLink">
+            <option value="100">100 Gb/s</option>
+            <option value="200" selected>200 Gb/s</option>
+            <option value="400">400 Gb/s</option>
+          </select>
+        </div>
+        <div class="prow">
+          <div class="ptop"><span>TLP 载荷 (MPS)</span><b id="vMps"></b></div>
+          <select id="pMps">
+            <option value="128">128 B</option>
+            <option value="256" selected>256 B</option>
+            <option value="512">512 B</option>
+          </select>
+        </div>
+      </div>
+      <div class="prow">
+        <div class="ptop"><span>交错粒度（连续写同一目的地的数据量 ≈ MTU）</span><b id="vGran"></b></div>
+        <select id="pGran">
+          <option value="512">512 B</option>
+          <option value="1024">1 KB</option>
+          <option value="2048">2 KB</option>
+          <option value="4096" selected>4 KB</option>
+          <option value="8192">8 KB</option>
+          <option value="16384">16 KB</option>
+          <option value="32768">32 KB</option>
+          <option value="65536">64 KB</option>
+        </select>
+      </div>
+      <div class="prow">
+        <div class="ptop"><span>RC 写缓冲 / 信用深度 C</span><b id="vC"></b></div>
+        <input type="range" id="pC" min="16" max="256" step="8" value="64">
+        <div class="phint">每个 TLP 占 1 项；占满后网卡无信用、停发</div>
+      </div>
+      <div class="prow">
+        <div class="ptop"><span>本地确认延迟 L<sub>L</sub></span><b id="vLl"></b></div>
+        <input type="range" id="pLl" min="40" max="300" step="10" value="100">
+      </div>
+      <div class="prow">
+        <div class="ptop"><span>跨片确认延迟 L<sub>R</sub></span><b id="vLr"></b></div>
+        <input type="range" id="pLr" min="100" max="1000" step="10" value="300">
+      </div>
+      <div class="prow">
+        <div class="ptop"><span>RC 内部放行速率</span><b id="vBrc"></b></div>
+        <input type="range" id="pBrc" min="32" max="128" step="8" value="64">
+        <div class="phint" id="hTrc"></div>
+      </div>
+      <button id="btnResetParams" class="btn ghost">↺ 恢复默认参数</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 02 Animation ============ -->
+<section id="anim" class="section wide">
+  <h2><span class="num">02</span> 动态图解：TLP、缓冲、信用与保序闸门</h2>
+  <p class="section-lead">下图按模型逐纳秒回放（1× 速度下 1 秒 ≈ 250 ns）。可以切换「只写 CPU0 / 只写 CPU1 / 同时写」和 RO 开关，观察 RC 缓冲如何被<b>等待放行的写</b>塞满、网卡信用如何耗尽、PCIe 链路上如何出现空档。</p>
+
+  <div class="anim-controls">
+    <div class="seg" id="patSeg">
+      <button data-p="L">只写 CPU0</button>
+      <button data-p="R">只写 CPU1</button>
+      <button data-p="mix" class="on">同时写</button>
+    </div>
+    <div class="ro-wrap">
+      <span class="off">RO 关</span>
+      <label class="switch"><input type="checkbox" id="roSwitch"><span class="slider"></span></label>
+      <span class="on">RO 开</span>
+    </div>
+    <button id="btnPlay" class="btn primary">⏸ 暂停</button>
+    <button id="btnRestart" class="btn">↺ 重新开始</button>
+    <label class="speed">速度
+      <select id="speedSel">
+        <option value="0.25">0.25×</option>
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="4">4×</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="canvas-wrap"><canvas id="topo" width="1200" height="600"></canvas></div>
+
+  <div class="legend">
+    <span><i class="lg l"></i> 写 CPU0（本地）</span>
+    <span><i class="lg r"></i> 写 CPU1（跨片）</span>
+    <span><i class="lg res"></i> 缓冲项：信用已占用，TLP 仍在链路上</span>
+    <span><i class="lg w"></i> 缓冲项：已到达，<b>排队等待放行</b></span>
+    <span><i class="lg f"></i> 缓冲项：已放行，等待确认</span>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="k">近 1 µs 有效带宽</div><div class="v" id="stBw">--</div></div>
+    <div class="stat"><div class="k">PCIe 链路利用率（近 1 µs）</div><div class="v" id="stUtil">--</div></div>
+    <div class="stat"><div class="k">RC 缓冲占用（已用 / C）</div><div class="v" id="stOcc">--</div></div>
+    <div class="stat"><div class="k">其中排队等待放行</div><div class="v" id="stWait">--</div></div>
+  </div>
+</section>
+
+<!-- ============ 03 Timeline ============ -->
+<section id="timeline" class="section wide">
+  <h2><span class="num">03</span> 时序对比：同一时间窗口，RO 关 vs RO 开</h2>
+  <p class="section-lead">截取稳态下的一段时间窗口。第一行是网卡发到 PCIe 链路上的 TLP，<span style="color:#fca5a5">红色斜线</span>表示链路空闲（信用耗尽、网卡停发）；第二行是 RC 放行写的时刻，<span style="color:#fde68a">黄色虚线框</span>表示因为保序而等待确认；第三行是缓冲占用，贴到顶线就表示信用耗尽。</p>
+  <div class="tl-card" id="tlStrict"></div>
+  <div class="tl-card" id="tlRO"></div>
+  <div class="legend">
+    <span><i class="lg l"></i> 写 CPU0 的 TLP</span>
+    <span><i class="lg r"></i> 写 CPU1 的 TLP</span>
+    <span><i class="lg stall"></i> 链路空闲（网卡停发）</span>
+    <span><i class="lg ow"></i> 保序等待（目的地切换）</span>
+  </div>
+</section>
+
+<!-- ============ 04 Calc ============ -->
+<section id="calc" class="section">
+  <h2><span class="num">04</span> 定量计算</h2>
+  <p class="section-lead">下面每个结论都给出两组数：<b>公式值</b>（用 Little 定律和周期分析手算）和<b>仿真值</b>（上面的模型逐个 TLP 仿真得到），两者可以互相印证。</p>
+
+  <div class="card" style="margin-top:16px;">
+    <h3>📊 四种情况的有效带宽（仿真值）</h3>
+    <div class="result-bars" id="resultBars"></div>
+  </div>
+
+  <div class="calc-grid" id="calcGrid"></div>
+
+  <div class="period-box card">
+    <h3>⏱️ 同时写、RO 关闭时，一个周期的时间都花在哪了？</h3>
+    <div id="periodBox"></div>
+  </div>
+</section>
+
+<!-- ============ 05 Sensitivity ============ -->
+<section id="sens" class="section">
+  <h2><span class="num">05</span> 敏感性分析：哪些因素会放大或缓解掉速？</h2>
+  <p class="section-lead">固定其余参数，只改变一个参数，看各种情况下的有效带宽（仿真值）。竖虚线是当前参数。</p>
+  <div class="chart-grid">
+    <div class="chart-card">
+      <h3>① 交错粒度（≈ MTU / 连续突发量）</h3>
+      <p class="cap">粒度越细，目的地切换越频繁，每次切换都要付一次等待；开 RO 后与粒度无关。</p>
+      <div id="chartGran"></div>
+    </div>
+    <div class="chart-card">
+      <h3>② 跨片确认延迟 L<sub>R</sub></h3>
+      <p class="cap">L<sub>R</sub> 越大，RO 关闭时的等待越长；L<sub>R</sub> 大到一定程度后，只写 CPU1 也会因为信用不够而打不满。</p>
+      <div id="chartLr"></div>
+    </div>
+    <div class="chart-card">
+      <h3>③ RC 缓冲 / 信用深度 C</h3>
+      <p class="cap">关键反直觉点：RO 关闭时，<b>加大缓冲几乎没用</b>，因为瓶颈是串行等待，不是同时在途的数量。</p>
+      <div id="chartC"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 06 Summary ============ -->
+<section id="summary" class="section">
+  <h2><span class="num">06</span> 结论</h2>
+  <div class="takeaways" id="takeaways"></div>
+  <div class="caveat">
+    ⚠️ <b>模型局限：</b>页面中的数值来自简化模型，用于定量说明机制和趋势，不代表某款具体网卡或 CPU 的实测值。
+    <ul>
+      <li>真实的 RC/IIO 会并行地提前获取缓存行所有权，只把最后的「提交 / 全局可见」串行化，能隐藏一部分延迟，所以实际掉速通常比本模型温和，尤其是交错粒度很细时。</li>
+      <li>没有建模的因素：信用分为 header / data 两类、UpdateFC 返还信用的延迟、跨片链路带宽上限、DDIO/LLC 行为，以及真实流量并非严格交替。</li>
+      <li>开 RO 后，数据写可以乱序完成，但 CQE 写通常不带 RO。按 PCIe 规则，不带 RO 的写不能越过它之前的任何写，所以应用看到 CQE 时数据一定已经全部可见，RDMA 语义不受影响。</li>
+      <li>建议用实测校准：分别把接收 buffer 绑在两个 NUMA 节点（<code>numactl --membind</code>），在 RO 开 / 关两种配置下跑 <code>ib_write_bw</code>，再把测得的延迟和缓冲深度代入本页参数，对比结果。</li>
+    </ul>
+  </div>
+</section>
+
+<footer>本页的模型、动画和计算全部在浏览器本地运行，不依赖任何外部资源。</footer>
+
+<script>
+(function(){
+'use strict';
+const $ = id => document.getElementById(id);
+const LOC = '#38bdf8', REM = '#fb923c';
+const DEFAULTS = {pLink:'200', pMps:'256', pGran:'4096', pC:'64', pLl:'100', pLr:'300', pBrc:'64'};
+
+/* ================= Model ================= */
+function getParams(){
+  const linkGbps = +$('pLink').value;
+  return {
+    linkGbps, B: linkGbps/8,           // GB/s == bytes/ns
+    S: +$('pMps').value,
+    gran: +$('pGran').value,
+    C: +$('pC').value,
+    Ll: +$('pLl').value,
+    Lr: +$('pLr').value,
+    Brc: +$('pBrc').value
+  };
+}
+const runLen = P => Math.max(1, Math.round(P.gran / P.S));
+
+function insertSorted(arr, item){
+  let lo = 0, hi = arr.length;
+  while(lo < hi){ const m = (lo + hi) >> 1; if(arr[m].free <= item.free) lo = m + 1; else hi = m; }
+  arr.splice(lo, 0, item);
+}
+
+/* mode: 'strict' (RO off) | 'ro' ; pattern: 'L' | 'R' | 'mix' */
+function simulate(P, mode, pattern, nTLP){
+  const S = P.S, t = S / P.B, trc = S / P.Brc, N = runLen(P), C = P.C, L = [P.Ll, P.Lr];
+  const rec = new Array(nTLP);
+  const heap = [];
+  const freeSlots = [];
+  for(let k = C - 1; k >= 0; k--) freeSlots.push(k);
+  let lastSendEnd = 0, lastIssue = -1e9, maxComplete = 0, prevD = -1;
+  for(let i = 0; i < nTLP; i++){
+    const d = pattern === 'L' ? 0 : pattern === 'R' ? 1 : (Math.floor(i / N) % 2 === 0 ? 1 : 0);
+    let s = lastSendEnd;
+    while(heap.length && heap[0].free <= s) freeSlots.push(heap.shift().slot);
+    if(heap.length >= C){
+      const e = heap.shift(); s = Math.max(s, e.free); freeSlots.push(e.slot);
+      while(heap.length && heap[0].free <= s) freeSlots.push(heap.shift().slot);
+    }
+    const slot = freeSlots.pop();
+    const arr = s + t;
+    const base = Math.max(arr, lastIssue + trc);
+    let issue = base, ordWait = 0;
+    if(mode === 'strict' && prevD !== -1 && d !== prevD && maxComplete > base){
+      issue = maxComplete; ordWait = issue - base;
+    }
+    const complete = issue + L[d];
+    rec[i] = {i, d, s, e: s + t, arr, issue, complete, free: complete, slot, ordWait, ordFrom: base};
+    insertSorted(heap, {free: complete, slot});
+    if(complete > maxComplete) maxComplete = complete;
+    lastSendEnd = s + t; lastIssue = issue; prevD = d;
+  }
+  return {rec, t, trc, N};
+}
+
+function measureBW(sim, S){
+  const rec = sim.rec, a = Math.floor(rec.length * 0.3);
+  const T = rec[rec.length - 1].e - rec[a].s;
+  return (rec.length - a) * S / T;    // GB/s
+}
+function bwOf(P, mode, pattern, n){ return measureBW(simulate(P, mode, pattern, n || 3000), P.S); }
+
+/* ================= Helpers ================= */
+const gbps = x => (x * 8);
+const fmt0 = x => x.toFixed(0);
+const fmt1 = x => x.toFixed(1);
+const fmtBytes = b => b >= 1024 ? (b / 1024) + ' KB' : b + ' B';
+function niceStep(raw){
+  const m = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / m;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * m;
+}
+
+/* ================= Param UI ================= */
+function updateParamLabels(P){
+  $('vLink').textContent = P.linkGbps + ' Gb/s';
+  $('vMps').textContent = P.S + ' B';
+  $('vGran').textContent = fmtBytes(P.gran);
+  $('vC').textContent = P.C + ' 项';
+  $('vLl').textContent = P.Ll + ' ns';
+  $('vLr').textContent = P.Lr + ' ns';
+  $('vBrc').textContent = P.Brc + ' GB/s';
+  $('hTrc').textContent = '即 t_rc = ' + fmt1(P.S / P.Brc) + ' ns / TLP；链路发送一个 TLP 需 t = ' + fmt1(P.S / P.B) + ' ns';
+  $('sLink').textContent = P.linkGbps;
+  $('sGran').textContent = fmtBytes(P.gran);
+  $('sMps').textContent = P.S + ' B';
+  const N = runLen(P);
+  let html = '';
+  for(let k = 0; k < 4; k++){
+    const r = k % 2 === 0;
+    html += '<span class="blk ' + (r ? 'r' : 'l') + '">' + (r ? 'R' : 'L') + ' × ' + N + '</span>';
+  }
+  html += '<span class="more">… 每 ' + N + ' 个 TLP 切换一次目的地</span>';
+  $('seqChips').innerHTML = html;
+}
+
+/* ================= Animation ================= */
+const cv = $('topo'), ctx = cv.getContext('2d');
+const CW = 1200, CH = 600, F = 60, BASE = 250;
+const PATH_L = [[610, 266], [705, 266], [705, 152]];
+const PATH_R = [[610, 284], [1065, 284], [1065, 152]];
+const anim = {pattern: 'mix', mode: 'strict', P: null, sim: null, tau: 0, playing: true, speed: 1, last: null, loop: 10000};
+
+function fitCanvas(){
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = CW * dpr; cv.height = CH * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function rr(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function txt(s, x, y, o){
+  o = o || {};
+  ctx.font = (o.weight || 'normal') + ' ' + (o.size || 13) + 'px "Microsoft YaHei","PingFang SC","Segoe UI",sans-serif';
+  ctx.fillStyle = o.color || '#e7edf7';
+  ctx.textAlign = o.align || 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(s, x, y);
+}
+function polyLen(p){ let l = 0; for(let i = 1; i < p.length; i++) l += Math.hypot(p[i][0] - p[i-1][0], p[i][1] - p[i-1][1]); return l; }
+function pointAt(p, f){
+  let d = Math.max(0, Math.min(1, f)) * polyLen(p);
+  for(let i = 1; i < p.length; i++){
+    const seg = Math.hypot(p[i][0] - p[i-1][0], p[i][1] - p[i-1][1]);
+    if(d <= seg){ const k = seg ? d / seg : 0; return [p[i-1][0] + (p[i][0] - p[i-1][0]) * k, p[i-1][1] + (p[i][1] - p[i-1][1]) * k]; }
+    d -= seg;
+  }
+  return p[p.length - 1];
+}
+function strokePath(p, color, w){
+  ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
+  for(let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+}
+
+function resetAnim(){
+  const P = anim.P;
+  const n = Math.ceil(anim.loop * P.B / P.S) + 300;
+  anim.sim = simulate(P, anim.mode, anim.pattern, n);
+  anim.tau = 0;
+}
+
+function computeState(tau){
+  const P = anim.P, rec = anim.sim.rec;
+  const cells = new Array(P.C).fill(null);
+  let outstanding = 0, waiting = 0, sending = false, head = null, bytesWin = 0;
+  const link = [], dots = [], queue = [];
+  const win = 1000;
+  for(let i = 0; i < rec.length; i++){
+    const r = rec[i];
+    if(r.s > tau){ if(queue.length < 8){ queue.push(r); continue; } break; }
+    if(tau < r.free){
+      outstanding++;
+      const st = tau < r.arr ? 'res' : tau < r.issue ? 'wait' : 'fly';
+      if(st === 'wait') waiting++;
+      cells[r.slot] = {d: r.d, st};
+    }
+    if(tau < r.e) sending = true;
+    if(tau - r.s <= F) link.push(r);
+    if(r.issue <= tau && tau < r.complete) dots.push(r);
+    if(head === null && r.arr <= tau && tau < r.issue) head = r;
+    const a = Math.max(r.s, tau - win), b = Math.min(r.e, tau);
+    if(b > a) bytesWin += (b - a) / (r.e - r.s) * P.S;
+  }
+  const blocked = !!(head && anim.mode === 'strict' && head.ordWait > 0 && tau >= head.ordFrom);
+  let pendingPrev = 0;
+  if(blocked){ for(const r of dots){ if(r.d !== head.d) pendingPrev++; } }
+  const denom = Math.min(win, Math.max(tau, 1));
+  return {tau, cells, outstanding, waiting, sending, head, blocked, pendingPrev, link, dots, queue, bw: bytesWin / denom};
+}
+
+function drawScene(st){
+  const P = anim.P, tau = st.tau;
+  ctx.clearRect(0, 0, CW, CH);
+
+  /* --- network hint --- */
+  txt('网络：两条 RDMA WRITE 流交错到达', 20, 118, {size: 12, color: '#93a4c3'});
+  ctx.strokeStyle = '#5b6f95'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(105, 132); ctx.lineTo(105, 164); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(99, 157); ctx.lineTo(105, 166); ctx.lineTo(111, 157); ctx.stroke();
+
+  /* --- NIC --- */
+  rr(20, 170, 170, 210, 12); ctx.fillStyle = '#121f38'; ctx.fill(); ctx.strokeStyle = '#2f4a78'; ctx.lineWidth = 1.5; ctx.stroke();
+  txt('RDMA 网卡', 105, 193, {align: 'center', weight: 'bold', size: 15});
+  txt(P.linkGbps + ' Gb/s · 亲和 CPU0', 105, 213, {align: 'center', size: 11.5, color: '#93a4c3'});
+  txt('待写入主机的 TLP 队列', 33, 238, {size: 11.5, color: '#93a4c3'});
+  st.queue.forEach((r, k) => { rr(33 + k * 18, 249, 14, 14, 3); ctx.fillStyle = r.d ? REM : LOC; ctx.fill(); });
+  const avail = P.C - st.outstanding;
+  txt('可用信用 ' + avail + ' / ' + P.C, 33, 284, {size: 12.5, weight: 'bold'});
+  rr(33, 296, 144, 9, 4); ctx.fillStyle = '#0b1426'; ctx.fill();
+  const af = avail / P.C;
+  if(af > 0){ rr(33, 296, Math.max(4, 144 * af), 9, 4); ctx.fillStyle = af < 0.15 ? '#f87171' : af < 0.35 ? '#facc15' : '#34d399'; ctx.fill(); }
+  rr(33, 320, 144, 42, 9);
+  ctx.fillStyle = st.sending ? 'rgba(52,211,153,.13)' : 'rgba(239,68,68,.18)'; ctx.fill();
+  ctx.strokeStyle = st.sending ? 'rgba(52,211,153,.6)' : 'rgba(239,68,68,.8)'; ctx.lineWidth = 1.2; ctx.stroke();
+  txt(st.sending ? '● 正在发送' : '⛔ 信用耗尽 · 停发', 105, 341, {align: 'center', weight: 'bold', size: 13.5, color: st.sending ? '#6ee7b7' : '#fca5a5'});
+
+  /* --- PCIe link --- */
+  txt('PCIe 链路', 270, 246, {align: 'center', size: 12, color: '#93a4c3'});
+  rr(190, 262, 160, 26, 6); ctx.fillStyle = '#0b1529'; ctx.fill(); ctx.strokeStyle = '#2f4a78'; ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.save(); rr(190, 262, 160, 26, 6); ctx.clip();
+  st.link.forEach(r => {
+    const f = (tau - r.s) / F;
+    const x = 194 + f * (160 - 8 - 14);
+    rr(x, 268, 14, 14, 3); ctx.fillStyle = r.d ? REM : LOC; ctx.fill();
+  });
+  ctx.restore();
+
+  /* --- CPU0 socket --- */
+  rr(320, 30, 470, 500, 18); ctx.fillStyle = 'rgba(56,189,248,0.035)'; ctx.fill(); ctx.strokeStyle = 'rgba(56,189,248,0.38)'; ctx.lineWidth = 1.5; ctx.stroke();
+  txt('CPU0 · NUMA0', 340, 54, {weight: 'bold', size: 14, color: '#7dd3fc'});
+
+  /* --- CPU1 socket --- */
+  rr(870, 30, 310, 500, 18); ctx.fillStyle = 'rgba(251,146,60,0.035)'; ctx.fill(); ctx.strokeStyle = 'rgba(251,146,60,0.38)'; ctx.lineWidth = 1.5; ctx.stroke();
+  txt('CPU1 · NUMA1', 890, 54, {weight: 'bold', size: 14, color: '#fdba74'});
+
+  /* cores decor */
+  function cores(x0, y0, label){
+    for(let r = 0; r < 2; r++) for(let c = 0; c < 8; c++){ rr(x0 + c * 22, y0 + r * 22, 17, 17, 3); ctx.fillStyle = '#16233c'; ctx.fill(); }
+    txt(label, x0, y0 + 56, {size: 11, color: '#6f82a6'});
+  }
+  cores(350, 448, 'CPU 核心：不参与数据搬运');
+  cores(900, 448, 'CPU 核心：不参与数据搬运');
+
+  /* --- RC box --- */
+  rr(350, 120, 240, 300, 12); ctx.fillStyle = '#121f38'; ctx.fill(); ctx.strokeStyle = '#3a5a8a'; ctx.lineWidth = 1.5; ctx.stroke();
+  txt('Root Complex / IIO', 470, 142, {align: 'center', weight: 'bold', size: 14});
+  txt('写缓冲 C 项 = 网卡可用的 posted 信用', 470, 162, {align: 'center', size: 11, color: '#93a4c3'});
+
+  const C = P.C, cols = C <= 64 ? 8 : 16, rows = Math.ceil(C / cols);
+  const gw = 216, gh = 230, cell = Math.min(gw / cols, gh / rows), sz = cell - (cell > 14 ? 3 : 2);
+  const gx0 = 362 + (gw - cols * cell) / 2, gy0 = 178 + (gh - rows * cell) / 2;
+  for(let k = 0; k < C; k++){
+    const x = gx0 + (k % cols) * cell, y = gy0 + Math.floor(k / cols) * cell;
+    const c = st.cells[k];
+    const rad = Math.min(4, sz / 4);
+    if(!c){
+      rr(x, y, sz, sz, rad); ctx.fillStyle = '#0c1628'; ctx.fill(); ctx.strokeStyle = '#1e2f4f'; ctx.lineWidth = 1; ctx.stroke();
+      continue;
+    }
+    const col = c.d ? REM : LOC;
+    if(c.st === 'res'){
+      rr(x + 0.5, y + 0.5, sz - 1, sz - 1, rad); ctx.setLineDash([3, 2]); ctx.strokeStyle = col; ctx.lineWidth = 1.3; ctx.stroke(); ctx.setLineDash([]);
+    } else if(c.st === 'wait'){
+      rr(x, y, sz, sz, rad); ctx.fillStyle = c.d ? 'rgba(251,146,60,.22)' : 'rgba(56,189,248,.22)'; ctx.fill();
+      ctx.save(); rr(x, y, sz, sz, rad); ctx.clip();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.6;
+      for(let q = -sz; q < sz; q += 5){ ctx.beginPath(); ctx.moveTo(x + q, y + sz); ctx.lineTo(x + q + sz, y); ctx.stroke(); }
+      ctx.restore();
+      rr(x, y, sz, sz, rad); ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.stroke();
+    } else {
+      rr(x, y, sz, sz, rad); ctx.fillStyle = col; ctx.fill();
+    }
+  }
+
+  /* --- gate --- */
+  if(st.blocked){
+    ctx.save(); ctx.shadowColor = '#ef4444'; ctx.shadowBlur = 14;
+    rr(595, 240, 12, 70, 4); ctx.fillStyle = '#ef4444'; ctx.fill(); ctx.restore();
+  } else {
+    rr(595, 240, 12, 16, 4); ctx.fillStyle = '#34d399'; ctx.fill();
+    rr(595, 294, 12, 16, 4); ctx.fillStyle = '#34d399'; ctx.fill();
+  }
+  txt('保序闸门', 597, 228, {align: 'left', size: 11, color: st.blocked ? '#fca5a5' : '#6ee7b7'});
+
+  /* --- DDR boxes --- */
+  rr(650, 72, 110, 80, 10); ctx.fillStyle = '#0d2440'; ctx.fill(); ctx.strokeStyle = LOC; ctx.lineWidth = 1.5; ctx.stroke();
+  txt('DDR0', 705, 100, {align: 'center', weight: 'bold', size: 15, color: '#7dd3fc'});
+  txt('本地内存', 705, 125, {align: 'center', size: 12, color: '#93a4c3'});
+  rr(1010, 72, 110, 80, 10); ctx.fillStyle = '#2a1a0c'; ctx.fill(); ctx.strokeStyle = REM; ctx.lineWidth = 1.5; ctx.stroke();
+  txt('DDR1', 1065, 100, {align: 'center', weight: 'bold', size: 15, color: '#fdba74'});
+  txt('远端内存', 1065, 125, {align: 'center', size: 12, color: '#93a4c3'});
+
+  /* --- UPI link --- */
+  rr(790, 272, 80, 24, 6); ctx.fillStyle = '#1a1430'; ctx.fill(); ctx.strokeStyle = '#a78bfa'; ctx.lineWidth = 1.5; ctx.stroke();
+  txt('UPI / HCCS', 830, 256, {align: 'center', size: 12, weight: 'bold', color: '#c4b5fd'});
+  txt('跨片互联', 830, 312, {align: 'center', size: 11.5, color: '#93a4c3'});
+
+  /* --- paths --- */
+  strokePath(PATH_R, 'rgba(251,146,60,0.28)', 7);
+  strokePath(PATH_L, 'rgba(56,189,248,0.32)', 7);
+  txt('本地确认', 714, 200, {size: 12, color: '#7dd3fc'});
+  txt('L_L = ' + P.Ll + ' ns', 714, 218, {size: 12, weight: 'bold', color: '#7dd3fc'});
+  txt('跨片确认', 1074, 200, {size: 12, color: '#fdba74'});
+  txt('L_R = ' + P.Lr + ' ns', 1074, 218, {size: 12, weight: 'bold', color: '#fdba74'});
+
+  /* --- in-flight dots --- */
+  ctx.save();
+  st.dots.forEach(r => {
+    const f = (tau - r.issue) / (r.d ? P.Lr : P.Ll);
+    const pt = pointAt(r.d ? PATH_R : PATH_L, f);
+    ctx.shadowColor = r.d ? REM : LOC; ctx.shadowBlur = 8;
+    ctx.beginPath(); ctx.arc(pt[0], pt[1], 4.5, 0, Math.PI * 2); ctx.fillStyle = r.d ? REM : LOC; ctx.fill();
+  });
+  ctx.restore();
+
+  /* --- time --- */
+  txt('仿真时间 ' + fmt0(tau) + ' ns', 1180, 15, {align: 'right', size: 12, color: '#93a4c3'});
+
+  /* --- info bar --- */
+  let msg, good = true;
+  if(anim.pattern !== 'mix'){
+    msg = '✅ 只写 CPU' + (anim.pattern === 'L' ? '0' : '1') + '：目的地不切换，路径本身保序，RC 连续放行（流水线）；只要缓冲够覆盖延迟就能打满链路';
+  } else if(anim.mode === 'ro'){
+    msg = '✅ RO 开启：写 CPU0 和写 CPU1 互不等待、各自流水，缓冲很快释放，信用及时还给网卡';
+  } else if(st.blocked){
+    good = false;
+    const h = st.head;
+    msg = '⛔ 保序闸门关闭：队首是写 CPU' + h.d + ' 的 TLP，必须等前面写 CPU' + (1 - h.d) + ' 的 ' + st.pendingPrev + ' 个写全部确认（还需 ' + fmt0(h.issue - tau) + ' ns）→ 缓冲只进不出 → 信用耗尽 → 网卡停发';
+  } else {
+    msg = '✅ 闸门放行：当前这段写都去同一个目的地，可以连续放行（流水线）';
+  }
+  rr(20, 548, 1160, 40, 10);
+  ctx.fillStyle = good ? 'rgba(52,211,153,.08)' : 'rgba(239,68,68,.12)'; ctx.fill();
+  ctx.strokeStyle = good ? 'rgba(52,211,153,.4)' : 'rgba(239,68,68,.6)'; ctx.lineWidth = 1.2; ctx.stroke();
+  txt(msg, 38, 568, {size: 14, weight: 'bold', color: good ? '#a7f3d0' : '#fecaca'});
+}
+
+function updateStats(st){
+  const P = anim.P;
+  $('stBw').innerHTML = fmt0(gbps(st.bw)) + ' <small>Gb/s</small>';
+  $('stUtil').innerHTML = fmt0(Math.min(100, st.bw / P.B * 100)) + ' <small>%</small>';
+  $('stOcc').innerHTML = st.outstanding + ' <small>/ ' + P.C + '</small>';
+  $('stWait').innerHTML = st.waiting + ' <small>项</small>';
+}
+
+function tick(ts){
+  if(anim.last == null) anim.last = ts;
+  const dt = Math.min(0.1, (ts - anim.last) / 1000);
+  anim.last = ts;
+  if(anim.playing && anim.sim){
+    anim.tau += dt * BASE * anim.speed;
+    if(anim.tau > anim.loop) anim.tau = 0;
+  }
+  if(anim.sim){ const st = computeState(anim.tau); drawScene(st); updateStats(st); }
+  requestAnimationFrame(tick);
+}
+
+/* ================= Timeline SVG ================= */
+function timelineSVG(sim, P, tau0, Wn, uid, title, bw){
+  const rec = sim.rec, C = P.C, trc = sim.trc;
+  const w = 1100, Lm = 150, Rm = 16, pw = w - Lm - Rm;
+  const yLink = 44, hLink = 30, yIss = 98, hIss = 30, yOcc = 150, hOcc = 76, h = 262;
+  const X = v => Lm + (v - tau0) / Wn * pw;
+  const end = tau0 + Wn;
+  const inWin = (a, b) => b > tau0 && a < end;
+  const ok = bw / P.B > 0.97;
+  let s = '<svg viewBox="0 0 ' + w + ' ' + h + '" class="tl-svg" xmlns="http://www.w3.org/2000/svg">';
+  s += '<defs>'
+    + '<pattern id="hatch-' + uid + '" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="rgba(239,68,68,0.10)"/><line x1="0" y1="0" x2="0" y2="7" stroke="rgba(239,68,68,0.65)" stroke-width="2.2"/></pattern>'
+    + '<linearGradient id="occ-' + uid + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#818cf8" stop-opacity="0.8"/><stop offset="1" stop-color="#818cf8" stop-opacity="0.08"/></linearGradient>'
+    + '<clipPath id="clip-' + uid + '"><rect x="' + Lm + '" y="0" width="' + pw + '" height="' + h + '"/></clipPath>'
+    + '</defs>';
+  s += '<text x="' + Lm + '" y="22" class="tl-title">' + title + '</text>';
+  s += '<text x="' + (w - Rm) + '" y="22" text-anchor="end" class="tl-bw" fill="' + (ok ? '#34d399' : '#f87171') + '">有效带宽 ' + fmt0(gbps(bw)) + ' Gb/s（' + fmt0(bw / P.B * 100) + '%）</text>';
+  const lab = (y, a, b) => '<text x="' + (Lm - 12) + '" y="' + (y - 3) + '" text-anchor="end" class="tl-lab">' + a + '</text><text x="' + (Lm - 12) + '" y="' + (y + 13) + '" text-anchor="end" class="tl-sub">' + b + '</text>';
+  s += lab(yLink + hLink / 2, '网卡 → PCIe 链路', '发送的 TLP');
+  s += lab(yIss + hIss / 2, 'RC 放行', '写被放行的时刻');
+  s += lab(yOcc + hOcc / 2, 'RC 缓冲占用', '= 已用信用');
+
+  s += '<rect x="' + Lm + '" y="' + yLink + '" width="' + pw + '" height="' + hLink + '" fill="url(#hatch-' + uid + ')" rx="4"/>';
+  s += '<rect x="' + Lm + '" y="' + yIss + '" width="' + pw + '" height="' + hIss + '" fill="#0c1628" rx="4"/>';
+  s += '<rect x="' + Lm + '" y="' + yOcc + '" width="' + pw + '" height="' + hOcc + '" fill="#0c1628" rx="4"/>';
+  s += '<g clip-path="url(#clip-' + uid + ')">';
+
+  /* link row */
+  let prevE = null;
+  const gaps = [];
+  for(const r of rec){
+    if(r.s > end) break;
+    if(prevE !== null && r.s - prevE > 0.5 && inWin(prevE, r.s)) gaps.push([prevE, r.s]);
+    prevE = r.e;
+    if(!inWin(r.s, r.e)) continue;
+    const x1 = X(r.s), x2 = X(r.e);
+    s += '<rect x="' + x1.toFixed(2) + '" y="' + yLink + '" width="' + Math.max(0.8, x2 - x1 - 0.7).toFixed(2) + '" height="' + hLink + '" fill="' + (r.d ? REM : LOC) + '"/>';
+  }
+  gaps.forEach(g => {
+    const a = Math.max(g[0], tau0), b = Math.min(g[1], end);
+    if(X(b) - X(a) > 62){
+      s += '<text x="' + ((X(a) + X(b)) / 2).toFixed(1) + '" y="' + (yLink + hLink / 2 + 4) + '" text-anchor="middle" class="tl-note" fill="#fecaca">停发 ' + fmt0(g[1] - g[0]) + ' ns</text>';
+    }
+  });
+
+  /* issue row */
+  for(const r of rec){
+    if(r.ordFrom > end) break;
+    if(r.ordWait > 0 && inWin(r.ordFrom, r.issue)){
+      const a = X(Math.max(r.ordFrom, tau0)), b = X(Math.min(r.issue, end));
+      s += '<rect x="' + a.toFixed(1) + '" y="' + (yIss + 1) + '" width="' + Math.max(0, b - a).toFixed(1) + '" height="' + (hIss - 2) + '" fill="rgba(250,204,21,0.16)" stroke="#facc15" stroke-dasharray="4 3" rx="3"/>';
+      if(b - a > 96){
+        s += '<text x="' + ((a + b) / 2).toFixed(1) + '" y="' + (yIss + hIss / 2 + 4) + '" text-anchor="middle" class="tl-note" fill="#fde68a">等 CPU' + (1 - r.d) + ' 的写确认 ' + fmt0(r.ordWait) + ' ns</text>';
+      }
+    }
+  }
+  for(const r of rec){
+    if(r.issue > end) break;
+    if(!inWin(r.issue, r.issue + trc)) continue;
+    const x1 = X(r.issue), x2 = X(r.issue + trc);
+    s += '<rect x="' + x1.toFixed(2) + '" y="' + (yIss + 5) + '" width="' + Math.max(1.6, x2 - x1 - 0.5).toFixed(2) + '" height="' + (hIss - 10) + '" fill="' + (r.d ? REM : LOC) + '"/>';
+  }
+
+  /* occupancy row */
+  let occ = 0;
+  const ev = [];
+  for(const r of rec){
+    if(r.s > end) break;
+    if(r.s <= tau0 && r.free > tau0) occ++;
+    if(r.s > tau0) ev.push([r.s, 1]);
+    if(r.free > tau0 && r.free < end) ev.push([r.free, -1]);
+  }
+  ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const Y = o => yOcc + hOcc - (o / C) * (hOcc * 0.86);
+  let d = 'M' + X(tau0).toFixed(1) + ',' + Y(occ).toFixed(1);
+  const fulls = [];
+  let fullStart = occ >= C ? tau0 : null;
+  for(const e of ev){
+    d += ' L' + X(e[0]).toFixed(1) + ',' + Y(occ).toFixed(1);
+    occ += e[1];
+    d += ' L' + X(e[0]).toFixed(1) + ',' + Y(occ).toFixed(1);
+    if(occ >= C && fullStart === null) fullStart = e[0];
+    if(occ < C && fullStart !== null){ fulls.push([fullStart, e[0]]); fullStart = null; }
+  }
+  if(fullStart !== null) fulls.push([fullStart, end]);
+  d += ' L' + X(end).toFixed(1) + ',' + Y(occ).toFixed(1);
+  const area = d + ' L' + X(end).toFixed(1) + ',' + (yOcc + hOcc) + ' L' + X(tau0).toFixed(1) + ',' + (yOcc + hOcc) + ' Z';
+  s += '<path d="' + area + '" fill="url(#occ-' + uid + ')"/>';
+  s += '<path d="' + d + '" fill="none" stroke="#a5b4fc" stroke-width="1.6"/>';
+  fulls.forEach(f => {
+    const a = X(Math.max(f[0], tau0)), b = X(Math.min(f[1], end));
+    s += '<rect x="' + a.toFixed(1) + '" y="' + (Y(C) - 3).toFixed(1) + '" width="' + Math.max(1, b - a).toFixed(1) + '" height="5" fill="#ef4444" rx="2"/>';
+  });
+  s += '</g>';
+  s += '<line x1="' + Lm + '" x2="' + (w - Rm) + '" y1="' + Y(C).toFixed(1) + '" y2="' + Y(C).toFixed(1) + '" stroke="#f87171" stroke-dasharray="5 4" stroke-width="1"/>';
+  s += '<text x="' + (w - Rm - 4) + '" y="' + (Y(C) - 6).toFixed(1) + '" text-anchor="end" class="tl-ax" fill="#fca5a5">C = ' + C + '（满 = 信用耗尽）</text>';
+
+  /* axis */
+  const step = niceStep(Wn / 9);
+  const ay = yOcc + hOcc + 6;
+  for(let v = 0; v <= Wn + 1e-6; v += step){
+    const x = X(tau0 + v);
+    s += '<line x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + ay + '" y2="' + (ay + 5) + '" stroke="#4b5f86"/>';
+    s += '<text x="' + x.toFixed(1) + '" y="' + (ay + 18) + '" text-anchor="middle" class="tl-ax">' + fmt0(v) + (v === 0 ? '' : '') + '</text>';
+  }
+  s += '<text x="' + (Lm - 12) + '" y="' + (ay + 18) + '" text-anchor="end" class="tl-ax">时间 (ns)</text>';
+  s += '</svg>';
+  return s;
+}
+
+/* ================= Charts ================= */
+function lineChart(o){
+  const w = 560, h = 300, pl = 54, pr = 18, pt = 40, pb = 48;
+  const pw = w - pl - pr, ph = h - pt - pb;
+  const n = o.xs.length;
+  const X = i => pl + (n === 1 ? pw / 2 : i * pw / (n - 1));
+  const Y = v => pt + ph - Math.min(v, o.yMax) / o.yMax * ph;
+  let s = '<svg viewBox="0 0 ' + w + ' ' + h + '" xmlns="http://www.w3.org/2000/svg">';
+  const step = niceStep(o.yMax / 5);
+  for(let v = 0; v <= o.yMax + 1e-9; v += step){
+    s += '<line x1="' + pl + '" x2="' + (w - pr) + '" y1="' + Y(v).toFixed(1) + '" y2="' + Y(v).toFixed(1) + '" stroke="#1e2d4a"/>';
+    s += '<text x="' + (pl - 8) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#7e90b2">' + v + '</text>';
+  }
+  s += '<text x="14" y="' + (pt + ph / 2) + '" font-size="11" fill="#7e90b2" transform="rotate(-90 14 ' + (pt + ph / 2) + ')" text-anchor="middle">有效带宽 (Gb/s)</text>';
+  o.xs.forEach((x, i) => {
+    s += '<text x="' + X(i).toFixed(1) + '" y="' + (h - pb + 18) + '" text-anchor="middle" font-size="11" fill="#7e90b2">' + o.xfmt(x) + '</text>';
+  });
+  s += '<text x="' + (pl + pw / 2) + '" y="' + (h - 8) + '" text-anchor="middle" font-size="11.5" fill="#93a4c3">' + o.xTitle + '</text>';
+  if(o.cur >= 0){
+    s += '<line x1="' + X(o.cur).toFixed(1) + '" x2="' + X(o.cur).toFixed(1) + '" y1="' + pt + '" y2="' + (pt + ph) + '" stroke="#e2e8f0" stroke-opacity=".45" stroke-dasharray="4 4"/>';
+    s += '<text x="' + X(o.cur).toFixed(1) + '" y="' + (pt - 4) + '" text-anchor="middle" font-size="10.5" fill="#cbd5e1">当前</text>';
+  }
+  o.series.forEach(se => {
+    let d = '';
+    se.values.forEach((v, i) => { d += (i ? ' L' : 'M') + X(i).toFixed(1) + ',' + Y(v).toFixed(1); });
+    s += '<path d="' + d + '" fill="none" stroke="' + se.color + '" stroke-width="' + (se.dash ? 1.5 : 2.6) + '"' + (se.dash ? ' stroke-dasharray="6 5"' : '') + '/>';
+    if(!se.dash) se.values.forEach((v, i) => { s += '<circle cx="' + X(i).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="3.6" fill="' + se.color + '" stroke="#0a1120" stroke-width="1.2"><title>' + se.name + '：' + fmt0(v) + ' Gb/s</title></circle>'; });
+  });
+  let lx = pl;
+  o.series.forEach(se => {
+    s += '<line x1="' + lx + '" x2="' + (lx + 18) + '" y1="16" y2="16" stroke="' + se.color + '" stroke-width="' + (se.dash ? 1.5 : 3) + '"' + (se.dash ? ' stroke-dasharray="5 4"' : '') + '/>';
+    s += '<text x="' + (lx + 24) + '" y="20" font-size="11.5" fill="#c7d3e8">' + se.name + '</text>';
+    lx += 24 + se.name.length * 11.5 + 18;
+  });
+  s += '</svg>';
+  return s;
+}
+
+/* ================= Render all ================= */
+function renderAll(){
+  const P = getParams();
+  updateParamLabels(P);
+  const N = runLen(P), t = P.S / P.B, trc = P.S / P.Brc;
+  const NT = 3200;
+
+  const simStrict = simulate(P, 'strict', 'mix', NT);
+  const simRO = simulate(P, 'ro', 'mix', NT);
+  const res = {
+    L: bwOf(P, 'strict', 'L', NT),
+    R: bwOf(P, 'strict', 'R', NT),
+    mixS: measureBW(simStrict, P.S),
+    mixRO: measureBW(simRO, P.S)
+  };
+
+  /* result bars */
+  const items = [
+    ['只写 CPU0（本地）', res.L],
+    ['只写 CPU1（跨片）', res.R],
+    ['同时写 · RO 关闭', res.mixS],
+    ['同时写 · RO 开启', res.mixRO]
+  ];
+  $('resultBars').innerHTML = items.map(it => {
+    const pct = Math.min(100, it[1] / P.B * 100);
+    const good = pct > 97;
+    return '<div class="rbar"><div class="name">' + it[0] + '</div><div class="track"><div class="fill" style="width:' + pct.toFixed(1) + '%;background:' + (good ? 'linear-gradient(90deg,#059669,#34d399)' : 'linear-gradient(90deg,#b91c1c,#f87171)') + '"></div></div><div class="val" style="color:' + (good ? '#6ee7b7' : '#fca5a5') + '">' + fmt0(gbps(it[1])) + ' Gb/s · ' + fmt0(pct) + '%</div></div>';
+  }).join('');
+
+  /* formulas */
+  const needL = (t + P.Ll) * P.B / P.S, needR = (t + P.Lr) * P.B / P.S, needMix = (t + (P.Ll + P.Lr) / 2) * P.B / P.S;
+  const period = 2 * (N - 1) * trc + P.Ll + P.Lr;
+  const bwOrd = 2 * N * P.S / period;
+  const capS = Math.min(P.B, P.Brc, bwOrd);
+  const linkTime = 2 * N * t;
+  const okL = needL <= P.C, okR = needR <= P.C, okMix = needMix <= P.C;
+  const fL = Math.min(P.B, P.Brc, P.C * P.S / (t + P.Ll));
+  const fR = Math.min(P.B, P.Brc, P.C * P.S / (t + P.Lr));
+  const fMix = Math.min(P.B, P.Brc, P.C * P.S / (t + (P.Ll + P.Lr) / 2));
+  const tag = good => '<span class="tagline ' + (good ? 'tag-ok' : 'tag-bad') + '">' + (good ? '能打满' : '打不满') + '</span>';
+  const linkG = fmt0(P.linkGbps);
+
+  $('calcGrid').innerHTML =
+    '<div class="fcard"><h3>① 只写 CPU0 / 只写 CPU1 ' + tag(res.L / P.B > 0.97 && res.R / P.B > 0.97) + '</h3>'
+    + '<p>目的地不切换，RC 连续放行。根据 Little 定律，要打满链路，同时在途的 TLP 数必须不少于「带宽 × 每个 TLP 占用缓冲的时间」：</p>'
+    + '<div class="formula">所需在途数 = B × (t + L) ÷ S<br>'
+    + 'CPU0：' + fmt1(P.B) + ' GB/s × (' + fmt1(t) + ' + ' + P.Ll + ') ns ÷ ' + P.S + ' B ≈ <span class="hl">' + fmt1(needL) + '</span> 个 ' + (okL ? '<span class="g">≤ C=' + P.C + ' ✓</span>' : '<span class="b">> C=' + P.C + ' ✗</span>') + '<br>'
+    + 'CPU1：' + fmt1(P.B) + ' GB/s × (' + fmt1(t) + ' + ' + P.Lr + ') ns ÷ ' + P.S + ' B ≈ <span class="hl">' + fmt1(needR) + '</span> 个 ' + (okR ? '<span class="g">≤ C=' + P.C + ' ✓</span>' : '<span class="b">> C=' + P.C + ' ✗</span>') + '</div>'
+    + '<p>公式值：CPU0 ' + fmt0(gbps(fL)) + ' / CPU1 ' + fmt0(gbps(fR)) + ' Gb/s；仿真值：CPU0 <b>' + fmt0(gbps(res.L)) + '</b> / CPU1 <b>' + fmt0(gbps(res.R)) + '</b> Gb/s。跨片延迟虽然是本地的 ' + fmt1(P.Lr / P.Ll) + ' 倍，只要缓冲能覆盖，照样能打满。</p></div>'
+
+    + '<div class="fcard"><h3>② 同时写 · RO 关闭 ' + tag(res.mixS / P.B > 0.97) + '</h3>'
+    + '<p>序列为 R×' + N + ' → L×' + N + ' → R×' + N + ' …。每次切换目的地，都要等前面的写全部确认，所以每 2N 个 TLP 构成一个周期：</p>'
+    + '<div class="formula">T<sub>周期</sub> = 2(N−1)·t<sub>rc</sub> + L<sub>R</sub> + L<sub>L</sub><br>'
+    + '　　 = 2×' + (N - 1) + '×' + fmt1(trc) + ' + ' + P.Lr + ' + ' + P.Ll + ' = <span class="hl">' + fmt0(period) + ' ns</span><br>'
+    + '带宽上限 = 2N·S ÷ T<sub>周期</sub> = ' + (2 * N * P.S) + ' B ÷ ' + fmt0(period) + ' ns = <span class="' + (bwOrd < P.B ? 'b' : 'g') + '">' + fmt0(gbps(bwOrd)) + ' Gb/s</span>' + (bwOrd >= P.B ? '（超过链路 ' + linkG + ' Gb/s，排序不是瓶颈）' : '（链路 ' + linkG + ' Gb/s）') + '</div>'
+    + '<p>公式值 ' + fmt0(gbps(capS)) + ' Gb/s；仿真值 <b>' + fmt0(gbps(res.mixS)) + ' Gb/s</b>（' + fmt0(res.mixS / P.B * 100) + '%），即链路有 <b>' + fmt0(Math.max(0, 100 - res.mixS / P.B * 100)) + '%</b> 的时间因信用耗尽而空闲。注意 T<sub>周期</sub> 里没有 C：<b>加大缓冲救不了</b>。</p></div>'
+
+    + '<div class="fcard"><h3>③ 同时写 · RO 开启 ' + tag(res.mixRO / P.B > 0.97) + '</h3>'
+    + '<p>不再需要切换等待，两个目的地各自流水。每个 TLP 平均占用缓冲约 t + (L<sub>L</sub>+L<sub>R</sub>)/2：</p>'
+    + '<div class="formula">所需在途数 = B × (t + (L<sub>L</sub>+L<sub>R</sub>)/2) ÷ S<br>'
+    + '　　 = ' + fmt1(P.B) + ' × (' + fmt1(t) + ' + ' + fmt0((P.Ll + P.Lr) / 2) + ') ÷ ' + P.S + ' ≈ <span class="hl">' + fmt1(needMix) + '</span> 个 ' + (okMix ? '<span class="g">≤ C=' + P.C + ' ✓</span>' : '<span class="b">> C=' + P.C + ' ✗</span>') + '</div>'
+    + '<p>公式值 ' + fmt0(gbps(fMix)) + ' Gb/s；仿真值 <b>' + fmt0(gbps(res.mixRO)) + ' Gb/s</b>。和「只写 CPU1」一样，只要在途数够就能打满，混合流量不再额外付出代价。</p></div>';
+
+  /* period breakdown */
+  const segs = [
+    ['pseg-r', (N - 1) * trc, '放行 R×' + N],
+    ['pseg-wr', P.Lr, '等 CPU1 的写确认 ' + P.Lr + ' ns'],
+    ['pseg-l', (N - 1) * trc, '放行 L×' + N],
+    ['pseg-wr', P.Ll, '等 CPU0 ' + P.Ll + ' ns']
+  ];
+  const total = Math.max(period, linkTime);
+  let pb = '<div class="pbar" style="width:' + (period / total * 100).toFixed(1) + '%">';
+  segs.forEach(sg => { pb += '<div class="' + sg[0] + '" style="flex:' + Math.max(sg[1], 0.001) + '" title="' + sg[2] + '">' + (sg[1] / period > 0.09 ? sg[2] : '') + '</div>'; });
+  pb += '</div><div class="pcap">RC 侧：一个周期 ' + fmt0(period) + ' ns，其中 <b>' + fmt0(P.Ll + P.Lr) + ' ns（' + fmt0((P.Ll + P.Lr) / period * 100) + '%）</b>是保序等待，真正放行只占 ' + fmt0(2 * (N - 1) * trc) + ' ns。</div>';
+  const busy = Math.min(linkTime, period);
+  pb += '<div class="pbar" style="width:' + (Math.max(period, linkTime) / total * 100).toFixed(1) + '%">'
+     + '<div class="pseg-busy" style="flex:' + busy + '">链路发送 ' + (2 * N) + ' 个 TLP 只需 ' + fmt0(linkTime) + ' ns</div>'
+     + (period > linkTime ? '<div class="pseg-idle" style="flex:' + (period - linkTime) + '">' + ((period - linkTime) / period > 0.12 ? '链路空闲 ' + fmt0(period - linkTime) + ' ns' : '') + '</div>' : '')
+     + '</div>';
+  pb += '<div class="pcap">链路侧：同一个周期内，链路只需 ' + fmt0(linkTime) + ' ns 就能把这 ' + fmtBytes(2 * N * P.S) + ' 送完。'
+     + (period > linkTime
+        ? '剩下的 <b style="color:#fca5a5">' + fmt0(period - linkTime) + ' ns</b> 里信用都卡在 RC 的等待写上，网卡无法发送 → 带宽上限 ≈ ' + fmt0(linkTime / period * 100) + '% × ' + linkG + ' Gb/s ≈ <b>' + fmt0(gbps(Math.min(P.B, bwOrd))) + ' Gb/s</b>。'
+        : '保序等待被链路发送时间盖住了，当前参数下排序不是瓶颈。')
+     + '</div>';
+  $('periodBox').innerHTML = pb;
+
+  /* timelines */
+  const k0 = Math.min(NT - 2 * N - 1, 2 * N * Math.ceil(400 / (2 * N)));
+  const Wn = Math.max(500, Math.min(3000, 2.3 * Math.max(period, linkTime)));
+  const tau0 = simStrict.rec[k0].issue - 0.04 * Wn;
+  $('tlStrict').innerHTML = timelineSVG(simStrict, P, tau0, Wn, 's', '🔴 RO 关闭（严格保序）', res.mixS);
+  $('tlRO').innerHTML = timelineSVG(simRO, P, tau0, Wn, 'r', '🟢 RO 开启（松弛排序）', res.mixRO);
+
+  /* sensitivity charts */
+  const NS = 2400;
+  const grans = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536].filter(g => g >= P.S);
+  const gS = [], gR = [];
+  grans.forEach(g => { const Q = Object.assign({}, P, {gran: g}); gS.push(gbps(bwOf(Q, 'strict', 'mix', NS))); gR.push(gbps(bwOf(Q, 'ro', 'mix', NS))); });
+  const yMax = P.linkGbps * 1.12;
+  const link = v => v.map(() => P.linkGbps);
+  $('chartGran').innerHTML = lineChart({
+    xs: grans, xfmt: fmtBytes, xTitle: '交错粒度', yMax, cur: grans.indexOf(P.gran),
+    series: [{name: '链路上限', color: '#64748b', values: link(grans), dash: true},
+             {name: '同时写 · RO 关', color: '#f87171', values: gS},
+             {name: '同时写 · RO 开', color: '#34d399', values: gR}]
+  });
+
+  const lrs = []; for(let v = 100; v <= 1000; v += 75) lrs.push(v);
+  if(lrs.indexOf(P.Lr) < 0){ lrs.push(P.Lr); lrs.sort((a, b) => a - b); }
+  const lS = [], lR = [], lOnlyR = [];
+  lrs.forEach(v => { const Q = Object.assign({}, P, {Lr: v}); lS.push(gbps(bwOf(Q, 'strict', 'mix', NS))); lR.push(gbps(bwOf(Q, 'ro', 'mix', NS))); lOnlyR.push(gbps(bwOf(Q, 'strict', 'R', NS))); });
+  $('chartLr').innerHTML = lineChart({
+    xs: lrs, xfmt: v => v === P.Lr || v % 150 === 100 ? String(v) : '', xTitle: 'L_R (ns)', yMax, cur: lrs.indexOf(P.Lr),
+    series: [{name: '链路上限', color: '#64748b', values: link(lrs), dash: true},
+             {name: '同时写 · RO 关', color: '#f87171', values: lS},
+             {name: '同时写 · RO 开', color: '#34d399', values: lR},
+             {name: '只写 CPU1', color: '#fb923c', values: lOnlyR}]
+  });
+
+  const cs = [16, 32, 48, 64, 96, 128, 192, 256];
+  if(cs.indexOf(P.C) < 0){ cs.push(P.C); cs.sort((a, b) => a - b); }
+  const cS = [], cR = [], cOnlyR = [];
+  cs.forEach(v => { const Q = Object.assign({}, P, {C: v}); cS.push(gbps(bwOf(Q, 'strict', 'mix', NS))); cR.push(gbps(bwOf(Q, 'ro', 'mix', NS))); cOnlyR.push(gbps(bwOf(Q, 'strict', 'R', NS))); });
+  $('chartC').innerHTML = lineChart({
+    xs: cs, xfmt: v => String(v), xTitle: '缓冲 / 信用深度 C（项）', yMax, cur: cs.indexOf(P.C),
+    series: [{name: '链路上限', color: '#64748b', values: link(cs), dash: true},
+             {name: '同时写 · RO 关', color: '#f87171', values: cS},
+             {name: '同时写 · RO 开', color: '#34d399', values: cR},
+             {name: '只写 CPU1', color: '#fb923c', values: cOnlyR}]
+  });
+
+  /* takeaways */
+  $('takeaways').innerHTML =
+    '<div class="tk"><div class="ic">✅</div><h3>单独写：容量够就能打满</h3><p>只写 CPU0 需要约 ' + fmt0(needL) + ' 个在途 TLP，只写 CPU1 需要约 ' + fmt0(needR) + ' 个，都不超过 C=' + P.C + '。延迟高只是需要更多在途数，不会掉速。</p></div>'
+    + '<div class="tk"><div class="ic">⛔</div><h3>同时写：掉速来自串行等待</h3><p>每 ' + fmtBytes(2 * N * P.S) + ' 数据要付一次 ' + fmt0(P.Ll + P.Lr) + ' ns 的保序等待，周期从 ' + fmt0(linkTime) + ' ns 拉长到 ' + fmt0(Math.max(period, linkTime)) + ' ns，仿真带宽降到 <b>' + fmt0(gbps(res.mixS)) + ' Gb/s</b>（' + fmt0(res.mixS / P.B * 100) + '%）。</p></div>'
+    + '<div class="tk"><div class="ic">🔁</div><h3>反压链条</h3><p>等待期间 RC 缓冲只进不出 → 贴满 C → 信用还不回网卡 → 网卡停发 → 链路空闲。这是排序问题传导成带宽问题的路径。</p></div>'
+    + '<div class="tk"><div class="ic">🟢</div><h3>RO 拿掉了这次等待</h3><p>两个目的地各自流水，所需在途数约 ' + fmt0(needMix) + ' 个，不超过 C，仿真带宽恢复到 <b>' + fmt0(gbps(res.mixRO)) + ' Gb/s</b>。</p></div>'
+    + '<div class="tk wide"><div class="ic">🧪</div><h3>推论（可以用实验验证）</h3><p>① 交错粒度越细（MTU 越小、流越多越碎）掉得越多；② 跨片延迟越大掉得越多；③ RO 关闭时加大缓冲 / 信用基本没用；④ 只要 CQE 写不带 RO，开 RO 不影响 RDMA 语义。</p></div>';
+
+  /* animation */
+  anim.P = P;
+  resetAnim();
+}
+
+/* ================= Wiring ================= */
+let renderTimer = null;
+function scheduleRender(){ clearTimeout(renderTimer); renderTimer = setTimeout(renderAll, 120); }
+['pLink', 'pMps', 'pGran', 'pC', 'pLl', 'pLr', 'pBrc'].forEach(id => {
+  const el = $(id);
+  el.addEventListener('input', () => { updateParamLabels(getParams()); scheduleRender(); });
+  el.addEventListener('change', scheduleRender);
+});
+$('btnResetParams').onclick = () => { Object.keys(DEFAULTS).forEach(k => { $(k).value = DEFAULTS[k]; }); renderAll(); };
+
+document.querySelectorAll('#patSeg button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#patSeg button').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    anim.pattern = b.dataset.p;
+    resetAnim();
+  };
+});
+$('roSwitch').onchange = e => { anim.mode = e.target.checked ? 'ro' : 'strict'; resetAnim(); };
+$('btnPlay').onclick = () => { anim.playing = !anim.playing; $('btnPlay').textContent = anim.playing ? '⏸ 暂停' : '▶ 播放'; };
+$('btnRestart').onclick = () => { anim.tau = 0; };
+$('speedSel').onchange = e => { anim.speed = +e.target.value; };
+
+/* nav highlight */
+const navLinks = document.querySelectorAll('#navLinks a[href^="#"]');
+const obs = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if(e.isIntersecting){
+      navLinks.forEach(l => l.classList.remove('active'));
+      const l = document.querySelector('#navLinks a[href="#' + e.target.id + '"]');
+      if(l) l.classList.add('active');
+    }
+  });
+}, {rootMargin: '-35% 0px -55% 0px'});
+document.querySelectorAll('section[id]').forEach(s => obs.observe(s));
+
+fitCanvas();
+window.addEventListener('resize', fitCanvas);
+renderAll();
+requestAnimationFrame(tick);
+
+window.__rdmaModel = {simulate, measureBW, getParams, anim};
+})();
+</script>
+</body>
+</html>
