@@ -26,3 +26,17 @@
 ![RO 开启](media/numa_mix_RO_on_0.25x.gif)
 
 同内容的 MP4（H.264，1200×726，25 fps）：[RO 关闭](media/numa_mix_RO_off_0.25x.mp4) · [RO 开启](media/numa_mix_RO_on_0.25x.mp4)
+
+## 对照：RO 关闭，只写 CPU0 / 只写 CPU1（0.25× 慢放）
+
+同样的参数和慢放速度，目的地不切换，RO 保持关闭。取稳态约 1025 ns，约 16.4 s。保序闸门一直开着，带宽都是 200 Gb/s（100%），说明掉速只发生在目的地交错的时候。
+
+**只写 CPU0**（本地确认 L_L = 100 ns）：RC 缓冲只占用约 11 / 64，信用很充足。
+
+![只写 CPU0](media/numa_cpu0_RO_off_0.25x.gif)
+
+**只写 CPU1**（跨片确认 L_R = 300 ns）：确认更慢，缓冲占用约 30 / 64，但仍够覆盖延迟，不会反压网卡。
+
+![只写 CPU1](media/numa_cpu1_RO_off_0.25x.gif)
+
+MP4：[只写 CPU0](media/numa_cpu0_RO_off_0.25x.mp4) · [只写 CPU1](media/numa_cpu1_RO_off_0.25x.mp4)

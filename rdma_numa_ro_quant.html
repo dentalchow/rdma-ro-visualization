@@ -584,7 +584,7 @@ function drawScene(st){
   ctx.clearRect(0, 0, CW, CH);
 
   /* --- network hint --- */
-  txt('网络：两条 RDMA WRITE 流交错到达', 20, 118, {size: 12, color: '#93a4c3'});
+  txt(anim.pattern === 'mix' ? '网络：两条 RDMA WRITE 流交错到达' : '网络：一条 RDMA WRITE 流，全部写 CPU' + (anim.pattern === 'L' ? '0' : '1'), 20, 118, {size: 12, color: '#93a4c3'});
   ctx.strokeStyle = '#5b6f95'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(105, 132); ctx.lineTo(105, 164); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(99, 157); ctx.lineTo(105, 166); ctx.lineTo(111, 157); ctx.stroke();
